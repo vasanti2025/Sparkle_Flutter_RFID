@@ -12,8 +12,8 @@ import '../utils/app_fonts.dart';
 import '../utils/scan_key.dart';
 
 /// Customer-facing totals for the Bluetooth tray.
-/// Opens only from the drawer. Starts a scan only when this screen is
-/// showing and the tray is already connected, and stops only that scan.
+/// Opens only from the drawer. Start and Stop on this screen control only
+/// the scan this screen started.
 class TrayViewScreen extends StatefulWidget {
   const TrayViewScreen({super.key});
 
@@ -36,12 +36,16 @@ class _TrayViewScreenState extends State<TrayViewScreen> {
   Timer? _presenceTimer;
   final Map<String, _TrayOnTray> _onTray = {};
   final Set<String> _lookupPending = {};
+  final Set<String> _seenKeys = {};
 
   bool _weStartedScan = false;
   bool _startInFlight = false;
   bool _refreshing = false;
   bool _linkReady = false;
   bool _closed = false;
+  bool _pausing = false;
+  bool _stopRequested = false;
+  int _lastNewKeyMs = 0;
   double _gross = 0;
   double _net = 0;
   int _pieces = 0;
@@ -102,12 +106,11 @@ class _TrayViewScreenState extends State<TrayViewScreen> {
       if (_closed || !mounted) return;
       if (!ready) {
         _onTray.clear();
+        _seenKeys.clear();
         _recompute();
       }
       setState(() => _linkReady = ready);
-      if (ready) {
-        await _startIfTray();
-      } else if (_weStartedScan) {
+      if (!ready && _weStartedScan) {
         _weStartedScan = false;
         await _rfid.stopScanning();
       }
@@ -116,26 +119,61 @@ class _TrayViewScreenState extends State<TrayViewScreen> {
     }
   }
 
+  Future<void> _onStartPressed() async {
+    if (_closed || !mounted || !_linkReady || _startInFlight || _rfid.isScanning) {
+      return;
+    }
+    _seenKeys.clear();
+    _lastNewKeyMs = 0;
+    _stopRequested = false;
+    await _startIfTray();
+  }
+
+  Future<void> _onStopPressed() async {
+    if (_closed || (!_weStartedScan && !_startInFlight)) return;
+    _stopRequested = true;
+    _weStartedScan = false;
+    await _rfid.stopInventorySound();
+    if (_rfid.isScanning) {
+      await _rfid.stopScanning();
+    }
+    if (mounted) setState(() {});
+  }
+
   Future<void> _startIfTray() async {
     if (_closed || !mounted || !_linkReady) return;
     if (_rfid.isScanning || _startInFlight) return;
     _startInFlight = true;
+    if (mounted) setState(() {});
     try {
       final power = context.read<PrefService>().inventoryPower;
-      var started = await _rfid.startInventoryScanning(power: power);
-      if (!started && !_closed && mounted && _linkReady && !_rfid.isScanning) {
-        await Future<void>.delayed(const Duration(milliseconds: 800));
-        if (_closed || !mounted || !_linkReady || _rfid.isScanning) return;
+      var started = await _rfid.startInventoryScanning(
+        power: power,
+        skipBleProbe: true,
+        trayFastSettle: true,
+      );
+      if (!started &&
+          !_stopRequested &&
+          !_closed &&
+          mounted &&
+          _linkReady &&
+          !_rfid.isScanning) {
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+        if (_stopRequested || _closed || !mounted || !_linkReady || _rfid.isScanning) {
+          return;
+        }
         started = await _rfid.startInventoryScanning(power: power);
       }
-      if (_closed) {
-        if (started) await _rfid.stopScanning();
+      if (_closed || _stopRequested) {
+        if (started || _rfid.isScanning) await _rfid.stopScanning();
+        _weStartedScan = false;
         return;
       }
       _weStartedScan = started;
       if (mounted) setState(() {});
     } finally {
       _startInFlight = false;
+      if (mounted) setState(() {});
     }
   }
 
@@ -143,6 +181,7 @@ class _TrayViewScreenState extends State<TrayViewScreen> {
     if (_closed || !_linkReady) return;
     final key = normalizeScanKey(raw);
     if (key.isEmpty) return;
+    _noteSeen(key);
     final known = _onTray[key];
     if (known != null) {
       known.lastSeenMs = DateTime.now().millisecondsSinceEpoch;
@@ -174,6 +213,37 @@ class _TrayViewScreenState extends State<TrayViewScreen> {
     }
   }
 
+  /// A key counts as new only the first time it is read in this run.
+  void _noteSeen(String key) {
+    if (_seenKeys.add(key)) {
+      _lastNewKeyMs = DateTime.now().millisecondsSinceEpoch;
+    }
+  }
+
+  /// No new tag for a short beat means everything on the tray was read.
+  void _maybeSettle() {
+    if (_closed || _pausing || !_weStartedScan) return;
+    if (!_rfid.isScanning || _seenKeys.isEmpty || _lastNewKeyMs == 0) return;
+    final quiet = DateTime.now().millisecondsSinceEpoch - _lastNewKeyMs;
+    if (quiet < 1500) return;
+    unawaited(_pauseAfterSettled());
+  }
+
+  Future<void> _pauseAfterSettled() async {
+    if (_closed || _pausing || !_weStartedScan || !_rfid.isScanning) return;
+    _pausing = true;
+    _weStartedScan = false;
+    try {
+      await _rfid.stopInventorySound();
+      if (!_closed && _rfid.isScanning) {
+        await _rfid.stopScanning();
+      }
+    } finally {
+      _pausing = false;
+    }
+    if (mounted) setState(() {});
+  }
+
   String _itemKey(BulkItem item) {
     final code = normalizeScanKey(item.itemCode);
     if (code.isNotEmpty) return 'code:$code';
@@ -185,7 +255,10 @@ class _TrayViewScreenState extends State<TrayViewScreen> {
   }
 
   void _dropLeftTags() {
-    if (_closed || _onTray.isEmpty || !_rfid.isScanning) return;
+    _maybeSettle();
+    if (_closed || _onTray.isEmpty || !_rfid.isScanning) {
+      return;
+    }
     final now = DateTime.now().millisecondsSinceEpoch;
     final stale = <String>[];
     final seenItems = <_TrayOnTray>{};
@@ -195,7 +268,14 @@ class _TrayViewScreenState extends State<TrayViewScreen> {
     }
     if (stale.isEmpty) return;
     final drop = stale.map((key) => _onTray[key]).toSet();
+    final gone = _onTray.entries
+        .where((entry) => drop.contains(entry.value))
+        .map((entry) => entry.key)
+        .toList();
     _onTray.removeWhere((_, row) => drop.contains(row));
+    for (final key in gone) {
+      _seenKeys.remove(key);
+    }
     _recompute();
     if (mounted) setState(() {});
   }
@@ -256,14 +336,64 @@ class _TrayViewScreenState extends State<TrayViewScreen> {
       ),
       body: SafeArea(
         child: connected
-            ? _Totals(
-                landscape: landscape,
-                grossLabel: s.totalGrossWt,
-                netLabel: s.totalNetWt,
-                piecesLabel: s.totalPieces,
-                gross: _gross,
-                net: _net,
-                pieces: _pieces,
+            ? Column(
+                children: [
+                  Expanded(
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        return SingleChildScrollView(
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              minHeight: constraints.maxHeight,
+                            ),
+                            child: Center(
+                              child: _Totals(
+                                landscape: landscape,
+                                grossLabel: s.totalGrossWt,
+                                netLabel: s.totalNetWt,
+                                piecesLabel: s.totalPieces,
+                                gross: _gross,
+                                net: _net,
+                                pieces: _pieces,
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      landscape ? 24 : 20,
+                      0,
+                      landscape ? 24 : 20,
+                      landscape ? 12 : 20,
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: _ScanButton(
+                            label: s.start,
+                            filled: true,
+                            enabled: !_startInFlight &&
+                                !_weStartedScan &&
+                                !_rfid.isScanning,
+                            onPressed: _onStartPressed,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: _ScanButton(
+                            label: s.stop,
+                            filled: false,
+                            enabled: _weStartedScan || _startInFlight,
+                            onPressed: _onStopPressed,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               )
             : Center(
                 child: Padding(
@@ -310,47 +440,46 @@ class _Totals extends StatelessWidget {
       _Figure(label: netLabel, value: net.toStringAsFixed(3)),
       _Figure(label: piecesLabel, value: '$pieces'),
     ];
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final wide = landscape || constraints.maxWidth > constraints.maxHeight;
-        final valueSize = wide ? 40.0 : 48.0;
-        final labelSize = wide ? 16.0 : 18.0;
-        final gap = wide ? 8.0 : 28.0;
-        final board = wide
-            ? Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  for (final figure in figures)
-                    Expanded(
-                      child: figure.copyWith(
-                        valueSize: valueSize,
-                        labelSize: labelSize,
-                      ),
-                    ),
-                ],
-              )
-            : Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  for (var i = 0; i < figures.length; i++) ...[
-                    if (i > 0) SizedBox(height: gap),
-                    figures[i].copyWith(
-                      valueSize: valueSize,
-                      labelSize: labelSize,
-                    ),
-                  ],
-                ],
-              );
-        return Center(
-          child: Padding(
-            padding: EdgeInsets.symmetric(
-              horizontal: wide ? 16 : 24,
-              vertical: wide ? 8 : 16,
-            ),
-            child: board,
+    final valueSize = landscape ? 32.0 : 40.0;
+    final labelSize = landscape ? 15.0 : 16.0;
+    return Padding(
+      padding: EdgeInsets.symmetric(
+        horizontal: landscape ? 24 : 20,
+        vertical: landscape ? 8 : 12,
+      ),
+      child: Material(
+        elevation: 3,
+        color: Colors.white,
+        shadowColor: const Color(0x335231A7),
+        borderRadius: BorderRadius.circular(16),
+        child: Container(
+          width: double.infinity,
+          padding: EdgeInsets.symmetric(
+            horizontal: 20,
+            vertical: landscape ? 12 : 20,
           ),
-        );
-      },
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: const Color(0xFFE4DCF5)),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (var i = 0; i < figures.length; i++) ...[
+                if (i > 0) ...[
+                  SizedBox(height: landscape ? 8 : 14),
+                  const Divider(height: 1, color: Color(0xFFE4DCF5)),
+                  SizedBox(height: landscape ? 8 : 14),
+                ],
+                figures[i].copyWith(
+                  valueSize: valueSize,
+                  labelSize: labelSize,
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -409,6 +538,80 @@ class _Figure extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _ScanButton extends StatelessWidget {
+  const _ScanButton({
+    required this.label,
+    required this.filled,
+    required this.enabled,
+    required this.onPressed,
+  });
+
+  final String label;
+  final bool filled;
+  final bool enabled;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    if (filled) {
+      return DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: enabled
+              ? const LinearGradient(
+                  colors: [Color(0xFF5231A7), Color(0xFFD32940)],
+                )
+              : LinearGradient(
+                  colors: [Colors.grey.shade400, Colors.grey.shade500],
+                ),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: ElevatedButton(
+          onPressed: enabled ? onPressed : null,
+          style: ElevatedButton.styleFrom(
+            backgroundColor: Colors.transparent,
+            shadowColor: Colors.transparent,
+            disabledBackgroundColor: Colors.transparent,
+            foregroundColor: Colors.white,
+            disabledForegroundColor: Colors.white,
+            minimumSize: const Size.fromHeight(48),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+            ),
+          ),
+          child: Text(
+            label,
+            style: AppFonts.poppins(
+              fontSize: 16,
+              fontWeight: FontWeight.w600,
+              color: Colors.white,
+            ),
+          ),
+        ),
+      );
+    }
+    return OutlinedButton(
+      onPressed: enabled ? onPressed : null,
+      style: OutlinedButton.styleFrom(
+        foregroundColor: const Color(0xFFD32940),
+        disabledForegroundColor: Colors.grey,
+        minimumSize: const Size.fromHeight(48),
+        side: BorderSide(
+          color: enabled ? const Color(0xFFD32940) : Colors.grey.shade400,
+        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      ),
+      child: Text(
+        label,
+        style: AppFonts.poppins(
+          fontSize: 16,
+          fontWeight: FontWeight.w600,
+          color: enabled ? const Color(0xFFD32940) : Colors.grey,
+        ),
+      ),
     );
   }
 }

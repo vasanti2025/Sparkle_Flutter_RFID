@@ -1053,6 +1053,8 @@ class RfidService {
   Future<bool> startInventoryScanning({
     required int power,
     bool skipBleProbe = false,
+    bool playStartSound = true,
+    bool trayFastSettle = false,
   }) async {
     _power = power;
     await ensureReady();
@@ -1100,7 +1102,8 @@ class RfidService {
         final started = await _methodChannel.invokeMethod<bool>('startScanning', {
               'power': power,
               'inventory': true,
-              'playStartSound': true,
+              'playStartSound': playStartSound,
+              'trayFastSettle': trayFastSettle,
             }) ??
             false;
         if (started) {

@@ -346,6 +346,7 @@ class HardwareControllerImpl(
                 val power = call.argument<Int>("power") ?: 5
                 val inventory = call.argument<Boolean>("inventory") ?: inventoryScanMode
                 val playStartSound = call.argument<Boolean>("playStartSound") ?: true
+                val trayFastSettle = call.argument<Boolean>("trayFastSettle") == true
                 lastScanPower = power
                 if (!inventory) {
                     val ledMode = call.argument<String>("ledMode")?.trim()?.lowercase()
@@ -368,7 +369,7 @@ class HardwareControllerImpl(
                         if (r6ModeEnabled) {
                             startR6InventoryGuarded(power, inventory, playStartSound)
                         } else {
-                            startRfidInventory(power, inventory, playStartSound)
+                            startRfidInventory(power, inventory, playStartSound, trayFastSettle)
                         }
                     } catch (e: Throwable) {
                         Log.e(TAG, "startScanning failed", e)
@@ -1012,7 +1013,12 @@ class HardwareControllerImpl(
         return started
     }
 
-    private fun startRfidInventory(power: Int, inventory: Boolean, playStartSound: Boolean = true): Boolean {
+    private fun startRfidInventory(
+        power: Int,
+        inventory: Boolean,
+        playStartSound: Boolean = true,
+        trayFastSettle: Boolean = false,
+    ): Boolean {
         scanningPermitted = true
         lastScanPower = power
         if (isScanning) {
@@ -1054,7 +1060,7 @@ class HardwareControllerImpl(
                     return false
                 }
             }
-            return startTrayInventory(power, inventory, playStartSound)
+            return startTrayInventory(power, inventory, playStartSound, trayFastSettle)
         }
         return try {
             ensureSoundPool()
@@ -1210,20 +1216,34 @@ class HardwareControllerImpl(
         return startR6Inventory(power, inventory, playStartSound)
     }
 
-    private fun startTrayInventory(power: Int, inventory: Boolean, playStartSound: Boolean = true): Boolean {
+    private fun startTrayInventory(
+        power: Int,
+        inventory: Boolean,
+        playStartSound: Boolean = true,
+        trayFastSettle: Boolean = false,
+    ): Boolean {
         return try {
             ensureSoundPool()
             try {
                 trayManager.setPower(power)
             } catch (_: Throwable) {
             }
-            // GATT often needs a brief settle before startInventoryTag succeeds.
+            // A leftover inventory flag makes the next start look connected
+            // and then read nothing until the user unpairs. Stop it first.
             try {
-                Thread.sleep(600L)
+                trayManager.stopInventory()
+            } catch (_: Throwable) {
+            }
+            // GATT often needs a brief settle before startInventoryTag succeeds.
+            // Tray View asks for the shorter wait. Inventory keeps 600ms.
+            try {
+                Thread.sleep(if (trayFastSettle) 280L else 600L)
             } catch (_: InterruptedException) {
             }
             trayManager.drainBuffer()
-            if (inventory) {
+            // playStartSound false is the Tray View silent listen. A normal
+            // inventory start still passes true and keeps the loop beep.
+            if (inventory && playStartSound) {
                 startInventoryLoopSound()
             } else if (playStartSound) {
                 playSound(1, 0)
@@ -1245,12 +1265,24 @@ class HardwareControllerImpl(
                 Log.i(TAG, "Tray startInventory attempt=${attempt + 1} => $started")
                 if (started) break
             }
+            if (!started && trayFastSettle) {
+                // The short wait can miss a link that is already up. Give it
+                // the normal settle before dropping GATT.
+                try {
+                    Thread.sleep(600L)
+                } catch (_: InterruptedException) {
+                }
+                trayManager.drainBuffer()
+                started = trayManager.startInventory()
+                Log.i(TAG, "Tray startInventory after full settle => $started")
+            }
             if (!started) {
                 val address = trayDeviceAddress.trim()
                 if (address.isNotEmpty() &&
                     (trayManager.isBonded(address) || trayManager.isOsLinked(address))
                 ) {
-                    // Same bond as a headset. Reopen the reader session only.
+                    // Bluetooth can stay connected while the reader session is dead.
+                    // Reopen that session on the same pair. Do not unpair.
                     Log.w(TAG, "Tray startInventory failed — resume paired link")
                     val linked = trayManager.resumePairedLink(address)
                     if (linked) {
@@ -1258,9 +1290,22 @@ class HardwareControllerImpl(
                             Thread.sleep(500L)
                         } catch (_: InterruptedException) {
                         }
-                        trayManager.drainBuffer()
-                        started = trayManager.startInventory()
-                        Log.i(TAG, "Tray startInventory after paired resume => $started")
+                        for (attempt in 0 until 2) {
+                            if (attempt > 0) {
+                                try {
+                                    trayManager.stopInventory()
+                                } catch (_: Throwable) {
+                                }
+                                try {
+                                    Thread.sleep(300L)
+                                } catch (_: InterruptedException) {
+                                }
+                            }
+                            trayManager.drainBuffer()
+                            started = trayManager.startInventory()
+                            Log.i(TAG, "Tray startInventory after paired resume ${attempt + 1} => $started")
+                            if (started) break
+                        }
                     }
                 }
             }

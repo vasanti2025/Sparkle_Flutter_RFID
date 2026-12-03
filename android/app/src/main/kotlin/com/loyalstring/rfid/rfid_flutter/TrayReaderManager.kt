@@ -524,23 +524,67 @@ class TrayReaderManager(
 
     /**
      * Open the SDK session on a tray that is already paired.
-     * Does not scan for devices and does not remove the bond. A discovery
-     * scan is what drops the Bluetooth light and forces the user to unpair.
+     * Called only after startInventory failed. The Bluetooth light can stay on
+     * while the reader session is stale, and [isReallyConnected] is then still
+     * true, so this always reopens GATT on the same bond. It does not scan
+     * and it does not unpair.
      */
     fun resumePairedLink(address: String): Boolean {
         if (address.isBlank()) return false
-        if (isReallyConnected() && currentAddress.equals(address, ignoreCase = true)) {
-            return true
-        }
+        Log.w(
+            TAG,
+            "Resume paired link $address sdk=${sdkStatus()} " +
+                "really=${isReallyConnected()} os=${isOsBluetoothConnected(address)}",
+        )
         stopBtDiscoveryQuietly()
         init()
-        if (!connectOnce(address, 12_000L) && isOsBluetoothConnected(address)) {
-            // The light is on, but the reader session is stale. Reset GATT once.
-            Log.w(TAG, "Paired link stale — one GATT reset for $address")
-            softDisconnectForRetry()
-            connectOnce(address, 12_000L)
+        try {
+            reader?.stopInventory()
+        } catch (_: Throwable) {
         }
-        return isReallyConnected() && currentAddress.equals(address, ignoreCase = true)
+        softDisconnectForRetry()
+        waitUntilSdkDropped(1_500L)
+        if (!connectOnce(address, 12_000L) || !waitForSdkConnected(address, 2_000L)) {
+            Log.w(TAG, "Paired reconnect missed — one more open for $address")
+            softDisconnectForRetry()
+            waitUntilSdkDropped(1_500L)
+            connectOnce(address, 10_000L)
+            waitForSdkConnected(address, 3_000L)
+        }
+        val ready = sdkStatus() == ConnectionStatus.CONNECTED &&
+            currentAddress.equals(address, ignoreCase = true)
+        if (ready) {
+            isConnected = true
+            isConnecting = false
+            connectStartedAtMs = 0L
+        }
+        Log.i(TAG, "Resume paired link => $ready sdk=${sdkStatus()}")
+        return ready
+    }
+
+    private fun waitUntilSdkDropped(timeoutMs: Long) {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (SystemClock.elapsedRealtime() < deadline) {
+            val status = sdkStatus()
+            if (status == null || status == ConnectionStatus.DISCONNECTED) return
+            SystemClock.sleep(100L)
+        }
+    }
+
+    private fun waitForSdkConnected(address: String, timeoutMs: Long): Boolean {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (sdkStatus() == ConnectionStatus.CONNECTED &&
+                currentAddress.equals(address, ignoreCase = true)
+            ) {
+                isConnected = true
+                isConnecting = false
+                return true
+            }
+            SystemClock.sleep(200L)
+        }
+        return sdkStatus() == ConnectionStatus.CONNECTED &&
+            currentAddress.equals(address, ignoreCase = true)
     }
 
     private fun connectOnce(address: String, timeoutMs: Long): Boolean {
