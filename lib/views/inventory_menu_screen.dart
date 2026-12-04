@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../l10n/l10n_extension.dart';
 import '../services/pref_service.dart';
 import '../viewmodels/product_view_model.dart';
+import '../viewmodels/settings_view_model.dart';
 
 /// Joins multi-selected inventory filter names for scan display / DB IN clause.
 const String kInventoryFilterSeparator = '\u001F';
@@ -22,6 +23,7 @@ class _InventoryMenuScreenState extends State<InventoryMenuScreen> {
     required String title,
     required List<String> items,
     required void Function(List<String> selected) onConfirm,
+    List<String> initialSelected = const [],
   }) {
     showAppDialog(
       context: context,
@@ -30,6 +32,7 @@ class _InventoryMenuScreenState extends State<InventoryMenuScreen> {
         return InventoryMultiSelectionDialog(
           title: title,
           items: items,
+          initialSelected: initialSelected,
           onConfirm: onConfirm,
         );
       },
@@ -43,7 +46,55 @@ class _InventoryMenuScreenState extends State<InventoryMenuScreen> {
     }
     if (key == 'Scan missing Stocks') {
       if (!context.read<PrefService>().isWholesaleLoginUser()) return;
-      Navigator.pushNamed(context, '/scan_missing_stocks');
+      setState(() => _isLoading = true);
+      try {
+        final settings = context.read<SettingsViewModel>();
+        await settings.ensureDeviceId();
+        await settings.loadWholesaleMasters();
+        if (!mounted) return;
+        final existing = _savedWholesaleBranchLabel(settings);
+        final list = await viewModel.getBranches();
+        if (!mounted) return;
+        final branches = List<String>.from(list);
+        String? already;
+        if (existing.isNotEmpty) {
+          for (final name in branches) {
+            if (name.trim().toLowerCase() == existing.toLowerCase()) {
+              already = name;
+              break;
+            }
+          }
+          already ??= existing;
+          if (!branches.any((name) => name.trim().toLowerCase() == existing.toLowerCase())) {
+            branches.insert(0, existing);
+          }
+        }
+        if (branches.isEmpty) {
+          _showToast(s.noBranchesFound);
+        } else {
+          final savedName = already ?? '';
+          _showMultiSelectionDialog(
+            title: s.branch,
+            items: branches,
+            initialSelected: savedName.isEmpty ? const [] : [savedName],
+            onConfirm: (vals) {
+              final includeSaved = savedName.isNotEmpty &&
+                  !vals.any((name) => name.trim().toLowerCase() == savedName.toLowerCase());
+              final chosen = <String>[
+                if (includeSaved) savedName,
+                ...vals,
+              ];
+              Navigator.pushNamed(
+                context,
+                '/scan_missing_stocks',
+                arguments: {'branches': chosen},
+              );
+            },
+          );
+        }
+      } finally {
+        if (mounted) setState(() => _isLoading = false);
+      }
       return;
     }
 
@@ -104,6 +155,19 @@ class _InventoryMenuScreenState extends State<InventoryMenuScreen> {
         setState(() => _isLoading = false);
       }
     }
+  }
+
+  String _savedWholesaleBranchLabel(SettingsViewModel settings) {
+    final branches = settings.scanPopupBranches;
+    if (branches.isNotEmpty) {
+      final name = branches.first.name.trim();
+      if (name.isNotEmpty) return name;
+      if (branches.first.id > 0) return '${branches.first.id}';
+    }
+    final name = settings.lastSelectedWholesaleBranchName.trim();
+    if (name.isNotEmpty) return name;
+    final id = settings.lastSelectedWholesaleBranchId;
+    return id > 0 ? '$id' : '';
   }
 
   void _navigateToScanDisplay(String filterType, List<String> filterValues) {
@@ -250,12 +314,14 @@ class _InventoryMenuScreenState extends State<InventoryMenuScreen> {
 class InventoryMultiSelectionDialog extends StatefulWidget {
   final String title;
   final List<String> items;
+  final List<String> initialSelected;
   final void Function(List<String> selected) onConfirm;
 
   const InventoryMultiSelectionDialog({
     super.key,
     required this.title,
     required this.items,
+    this.initialSelected = const [],
     required this.onConfirm,
   });
 
@@ -273,6 +339,9 @@ class _InventoryMultiSelectionDialogState extends State<InventoryMultiSelectionD
     super.initState();
     _items = List<String>.from(widget.items)
       ..sort((a, b) => a.toLowerCase().trim().compareTo(b.toLowerCase().trim()));
+    for (final name in widget.initialSelected) {
+      if (_items.contains(name)) _selected.add(name);
+    }
   }
 
   bool get _allSelected =>

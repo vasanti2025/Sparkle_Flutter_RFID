@@ -431,6 +431,7 @@ class ApiService {
     required String clientCode,
     required String branchAddress,
     required String stockTakingDate,
+    String debugTag = '',
   }) {
     return _getStockTakingList(
       path: 'api/ProductMaster/GetStockTakingUnmatchedList',
@@ -438,6 +439,24 @@ class ApiService {
       branchAddress: branchAddress,
       stockTakingDate: stockTakingDate,
       failureMessage: 'Failed to load missing stocks',
+      debugTag: debugTag,
+    );
+  }
+
+  /// One unmatched-list call for every selected branch address.
+  Future<List<dynamic>> getStockTakingUnmatchedListByAddresses({
+    required String clientCode,
+    required List<String> branchAddresses,
+    required String stockTakingDate,
+    String debugTag = 'MissingStock',
+  }) {
+    return _getStockTakingList(
+      path: 'api/ProductMaster/GetStockTakingUnmatchedList',
+      clientCode: clientCode,
+      branchAddresses: branchAddresses,
+      stockTakingDate: stockTakingDate,
+      failureMessage: 'Failed to load missing stocks',
+      debugTag: debugTag,
     );
   }
 
@@ -485,14 +504,20 @@ class ApiService {
     required String stockTakingDate,
     required String failureMessage,
     String branchAddress = '',
+    List<String> branchAddresses = const [],
     int? branchId,
     int? counterId,
     int? boxId,
+    String debugTag = '',
   }) async {
     final body = <String, dynamic>{
       'ClientCode': clientCode,
       'StockTakingDate': stockTakingDate,
     };
+    final addresses = <String>[
+      for (final raw in branchAddresses)
+        if (raw.trim().isNotEmpty) raw.trim(),
+    ];
     final hasScopeId = (branchId != null && branchId > 0) ||
         (counterId != null && counterId > 0) ||
         (boxId != null && boxId > 0);
@@ -500,9 +525,13 @@ class ApiService {
       if (branchId != null && branchId > 0) body['BranchId'] = branchId;
       if (counterId != null && counterId > 0) body['CounterId'] = counterId;
       if (boxId != null && boxId > 0) body['BoxId'] = boxId;
+    } else if (addresses.isNotEmpty) {
+      body['BranchAddress'] = addresses;
     } else {
       body['BranchAddress'] = branchAddress;
     }
+    _logStockTaking(debugTag, 'POST $baseUrl$path');
+    _logStockTaking(debugTag, 'payload: ${jsonEncode(body)}');
     try {
       final response = await _dio.post(
         path,
@@ -514,6 +543,8 @@ class ApiService {
         ),
       );
       final data = response.data;
+      _logStockTaking(debugTag, 'status: ${response.statusCode}');
+      _logStockTaking(debugTag, 'response: ${_encodeDebug(data)}');
       if (data is Map && data['Success'] == false) {
         final message = data['Message']?.toString().trim();
         throw Exception(
@@ -525,12 +556,39 @@ class ApiService {
       }
       throw Exception(failureMessage);
     } on DioException catch (e) {
+      _logStockTaking(debugTag, 'error: ${e.message}');
+      if (e.response?.data != null) {
+        _logStockTaking(debugTag, 'status: ${e.response?.statusCode}');
+        _logStockTaking(debugTag, 'response: ${_encodeDebug(e.response?.data)}');
+      }
       final server = e.response?.data;
       if (server is Map && server['Message'] != null) {
         final message = server['Message'].toString().trim();
         if (message.isNotEmpty) throw Exception(message);
       }
       throw Exception(_keepOrNoInternet(e, '$failureMessage: ${e.message}'));
+    }
+  }
+
+  void _logStockTaking(String tag, String message) {
+    if (!kDebugMode || tag.isEmpty || message.isEmpty) return;
+    const size = 800;
+    if (message.length <= size) {
+      debugPrint('[$tag] $message');
+      return;
+    }
+    for (var i = 0; i < message.length; i += size) {
+      final end = i + size > message.length ? message.length : i + size;
+      debugPrint('[$tag] ${message.substring(i, end)}');
+    }
+  }
+
+  String _encodeDebug(Object? value) {
+    if (value == null) return 'null';
+    try {
+      return jsonEncode(value);
+    } catch (_) {
+      return value.toString();
     }
   }
 
