@@ -268,68 +268,93 @@ class BulkItem {
     };
   }
 
-  // Load from SQLite Map
+  static String _mapStr(dynamic v) {
+    if (v == null) return '';
+    final s = v.toString().trim();
+    if (s.isEmpty || s.toLowerCase() == 'null') return '';
+    return s;
+  }
+
+  static int _mapInt(dynamic v) {
+    if (v == null) return 0;
+    if (v is int) return v;
+    if (v is num) return v.toInt();
+    return int.tryParse(v.toString().trim()) ?? 0;
+  }
+
+  static double _mapDouble(dynamic v) {
+    if (v == null) return 0;
+    if (v is double) return v;
+    if (v is int) return v.toDouble();
+    if (v is num) return v.toDouble();
+    final s = v.toString().trim().replaceAll(',', '');
+    if (s.isEmpty || s.toLowerCase() == 'null') return 0;
+    return double.tryParse(s) ?? 0;
+  }
+
+  // Load from SQLite Map. Weights/qty may arrive as String or num — cast
+  // must not throw or the tray / order match drops the row.
   factory BulkItem.fromMap(Map<String, dynamic> map) {
     return BulkItem(
-      id: map['id'] as int?,
-      bulkItemId: (map['bulkItemId'] as num?)?.toInt() ?? 0,
-      productName: map['productName'] as String? ?? '',
-      itemCode: map['itemCode'] as String? ?? '',
-      rfid: map['rfid']?.toString() ?? '',
-      grossWeight: map['grossWeight'] as String? ?? '',
-      stoneWeight: map['stoneWeight'] as String? ?? '',
-      diamondWeight: map['diamondWeight'] as String? ?? '',
-      netWeight: map['netWeight'] as String? ?? '',
-      category: map['category'] as String? ?? '',
-      design: map['design'] as String? ?? '',
-      purity: map['purity'] as String? ?? '',
-      makingPerGram: map['makingPerGram'] as String? ?? '',
-      makingPercent: map['makingPercent'] as String? ?? '',
-      fixMaking: map['fixMaking'] as String? ?? '',
-      fixWastage: map['fixWastage'] as String? ?? '',
-      stoneAmount: map['stoneAmount'] as String? ?? '',
-      diamondAmount: map['diamondAmount'] as String? ?? '',
-      sku: map['sku'] as String? ?? '',
-      epc: map['epc']?.toString() ?? '',
-      vendor: map['vendor'] as String? ?? '',
-      tid: map['tid']?.toString() ?? '',
-      box: map['box'] as String? ?? '',
-      designCode: map['designCode'] as String? ?? '',
-      productCode: map['productCode'] as String? ?? '',
-      imageUrl: map['imageUrl'] as String? ?? '',
-      totalQty: map['totalQty'] as int? ?? 0,
-      pcs: map['pcs'] as int? ?? 0,
-      matchedPcs: map['matchedPcs'] as int? ?? 0,
-      totalGwt: (map['totalGwt'] as num?)?.toDouble() ?? 0.0,
-      matchGwt: (map['matchGwt'] as num?)?.toDouble() ?? 0.0,
-      totalStoneWt: (map['totalStoneWt'] as num?)?.toDouble() ?? 0.0,
-      matchStoneWt: (map['matchStoneWt'] as num?)?.toDouble() ?? 0.0,
-      totalNetWt: (map['totalNetWt'] as num?)?.toDouble() ?? 0.0,
-      matchNetWt: (map['matchNetWt'] as num?)?.toDouble() ?? 0.0,
-      unmatchedQty: map['unmatchedQty'] as int? ?? 0,
-      matchedQty: map['matchedQty'] as int? ?? 0,
-      unmatchedGrossWt: (map['unmatchedGrossWt'] as num?)?.toDouble() ?? 0.0,
-      mrp: (map['mrp'] as num?)?.toDouble() ?? 0.0,
-      counterName: map['counterName'] as String? ?? '',
-      counterId: map['counterId'] as int? ?? 0,
-      boxId: map['boxId'] as int? ?? 0,
-      boxName: map['boxName'] as String? ?? '',
-      branchId: map['branchId'] as int? ?? 0,
-      branchName: map['branchName'] as String? ?? '',
-      packetId: map['packetId'] as int? ?? 0,
-      packetName: map['packetName'] as String? ?? '',
-      scannedStatus: map['scannedStatus'] as String? ?? '',
-      categoryId: map['categoryId'] as int? ?? 0,
-      productId: map['productId'] as int? ?? 0,
-      branchType: map['branchType'] as String? ?? '',
-      designId: map['designId'] as int? ?? 0,
-      isScanned: map['isScanned'] as int? ?? 0,
-      totalWt: (map['totalWt'] as num?)?.toDouble() ?? 0.0,
-      categoryWt: map['categoryWt'] as String? ?? '',
-      skuId: map['skuId'] as int? ?? 0,
-      purityId: map['purityId'] as int? ?? 0,
-      status: map['status'] as String? ?? '',
-      hallmarkAmount: map['hallmarkAmount']?.toString() ?? '',
+      id: map['id'] == null ? null : _mapInt(map['id']),
+      bulkItemId: _mapInt(map['bulkItemId']),
+      productName: _mapStr(map['productName']),
+      itemCode: _mapStr(map['itemCode']),
+      rfid: _mapStr(map['rfid']),
+      grossWeight: _mapStr(map['grossWeight']),
+      stoneWeight: _mapStr(map['stoneWeight']),
+      diamondWeight: _mapStr(map['diamondWeight']),
+      netWeight: _mapStr(map['netWeight']),
+      category: _mapStr(map['category']),
+      design: _mapStr(map['design']),
+      purity: _mapStr(map['purity']),
+      makingPerGram: _mapStr(map['makingPerGram']),
+      makingPercent: _mapStr(map['makingPercent']),
+      fixMaking: _mapStr(map['fixMaking']),
+      fixWastage: _mapStr(map['fixWastage']),
+      stoneAmount: _mapStr(map['stoneAmount']),
+      diamondAmount: _mapStr(map['diamondAmount']),
+      sku: _mapStr(map['sku']),
+      epc: _mapStr(map['epc']),
+      vendor: _mapStr(map['vendor']),
+      tid: _mapStr(map['tid']),
+      box: _mapStr(map['box']),
+      designCode: _mapStr(map['designCode']),
+      productCode: _mapStr(map['productCode']),
+      imageUrl: _mapStr(map['imageUrl']),
+      totalQty: _mapInt(map['totalQty']),
+      pcs: _mapInt(map['pcs']),
+      matchedPcs: _mapInt(map['matchedPcs']),
+      totalGwt: _mapDouble(map['totalGwt']),
+      matchGwt: _mapDouble(map['matchGwt']),
+      totalStoneWt: _mapDouble(map['totalStoneWt']),
+      matchStoneWt: _mapDouble(map['matchStoneWt']),
+      totalNetWt: _mapDouble(map['totalNetWt']),
+      matchNetWt: _mapDouble(map['matchNetWt']),
+      unmatchedQty: _mapInt(map['unmatchedQty']),
+      matchedQty: _mapInt(map['matchedQty']),
+      unmatchedGrossWt: _mapDouble(map['unmatchedGrossWt']),
+      mrp: _mapDouble(map['mrp']),
+      counterName: _mapStr(map['counterName']),
+      counterId: _mapInt(map['counterId']),
+      boxId: _mapInt(map['boxId']),
+      boxName: _mapStr(map['boxName']),
+      branchId: _mapInt(map['branchId']),
+      branchName: _mapStr(map['branchName']),
+      packetId: _mapInt(map['packetId']),
+      packetName: _mapStr(map['packetName']),
+      scannedStatus: _mapStr(map['scannedStatus']),
+      categoryId: _mapInt(map['categoryId']),
+      productId: _mapInt(map['productId']),
+      branchType: _mapStr(map['branchType']),
+      designId: _mapInt(map['designId']),
+      isScanned: _mapInt(map['isScanned']),
+      totalWt: _mapDouble(map['totalWt']),
+      categoryWt: _mapStr(map['categoryWt']),
+      skuId: _mapInt(map['skuId']),
+      purityId: _mapInt(map['purityId']),
+      status: _mapStr(map['status']),
+      hallmarkAmount: _mapStr(map['hallmarkAmount']),
     );
   }
 

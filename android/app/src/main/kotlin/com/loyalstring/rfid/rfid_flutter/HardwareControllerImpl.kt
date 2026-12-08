@@ -1228,12 +1228,6 @@ class HardwareControllerImpl(
                 trayManager.setPower(power)
             } catch (_: Throwable) {
             }
-            // A leftover inventory flag makes the next start look connected
-            // and then read nothing until the user unpairs. Stop it first.
-            try {
-                trayManager.stopInventory()
-            } catch (_: Throwable) {
-            }
             // GATT often needs a brief settle before startInventoryTag succeeds.
             // Tray View asks for the shorter wait. Inventory keeps 600ms.
             try {
@@ -1265,24 +1259,12 @@ class HardwareControllerImpl(
                 Log.i(TAG, "Tray startInventory attempt=${attempt + 1} => $started")
                 if (started) break
             }
-            if (!started && trayFastSettle) {
-                // The short wait can miss a link that is already up. Give it
-                // the normal settle before dropping GATT.
-                try {
-                    Thread.sleep(600L)
-                } catch (_: InterruptedException) {
-                }
-                trayManager.drainBuffer()
-                started = trayManager.startInventory()
-                Log.i(TAG, "Tray startInventory after full settle => $started")
-            }
             if (!started) {
                 val address = trayDeviceAddress.trim()
                 if (address.isNotEmpty() &&
                     (trayManager.isBonded(address) || trayManager.isOsLinked(address))
                 ) {
-                    // Bluetooth can stay connected while the reader session is dead.
-                    // Reopen that session on the same pair. Do not unpair.
+                    // Same bond as a headset. Reopen only when the session is down.
                     Log.w(TAG, "Tray startInventory failed — resume paired link")
                     val linked = trayManager.resumePairedLink(address)
                     if (linked) {
@@ -1290,22 +1272,9 @@ class HardwareControllerImpl(
                             Thread.sleep(500L)
                         } catch (_: InterruptedException) {
                         }
-                        for (attempt in 0 until 2) {
-                            if (attempt > 0) {
-                                try {
-                                    trayManager.stopInventory()
-                                } catch (_: Throwable) {
-                                }
-                                try {
-                                    Thread.sleep(300L)
-                                } catch (_: InterruptedException) {
-                                }
-                            }
-                            trayManager.drainBuffer()
-                            started = trayManager.startInventory()
-                            Log.i(TAG, "Tray startInventory after paired resume ${attempt + 1} => $started")
-                            if (started) break
-                        }
+                        trayManager.drainBuffer()
+                        started = trayManager.startInventory()
+                        Log.i(TAG, "Tray startInventory after paired resume => $started")
                     }
                 }
             }

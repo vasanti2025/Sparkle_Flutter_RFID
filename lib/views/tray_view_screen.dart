@@ -22,10 +22,9 @@ class TrayViewScreen extends StatefulWidget {
 }
 
 class _TrayOnTray {
-  _TrayOnTray(this.item) : lastSeenMs = DateTime.now().millisecondsSinceEpoch;
+  _TrayOnTray(this.item);
 
   final BulkItem item;
-  int lastSeenMs;
 }
 
 class _TrayViewScreenState extends State<TrayViewScreen> {
@@ -56,7 +55,7 @@ class _TrayViewScreenState extends State<TrayViewScreen> {
     _rfid.addConnectionListener(_onConnection);
     _tagsSub = _rfid.tagsStream.listen(_onTag);
     _presenceTimer = Timer.periodic(const Duration(milliseconds: 400), (_) {
-      _dropLeftTags();
+      _maybeSettle();
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_refreshLink());
@@ -140,6 +139,24 @@ class _TrayViewScreenState extends State<TrayViewScreen> {
     if (mounted) setState(() {});
   }
 
+  Future<void> _onClearPressed() async {
+    if (_closed) return;
+    if (_weStartedScan || _startInFlight) {
+      _stopRequested = true;
+      _weStartedScan = false;
+      await _rfid.stopInventorySound();
+      if (_rfid.isScanning) {
+        await _rfid.stopScanning();
+      }
+    }
+    _onTray.clear();
+    _seenKeys.clear();
+    _lookupPending.clear();
+    _lastNewKeyMs = 0;
+    _recompute();
+    if (mounted) setState(() {});
+  }
+
   Future<void> _startIfTray() async {
     if (_closed || !mounted || !_linkReady) return;
     if (_rfid.isScanning || _startInFlight) return;
@@ -147,10 +164,9 @@ class _TrayViewScreenState extends State<TrayViewScreen> {
     if (mounted) setState(() {});
     try {
       final power = context.read<PrefService>().inventoryPower;
-      var started = await _rfid.startInventoryScanning(
+      var started = await _rfid.startScanning(
         power: power,
-        skipBleProbe: true,
-        trayFastSettle: true,
+        inventory: true,
       );
       if (!started &&
           !_stopRequested &&
@@ -162,7 +178,10 @@ class _TrayViewScreenState extends State<TrayViewScreen> {
         if (_stopRequested || _closed || !mounted || !_linkReady || _rfid.isScanning) {
           return;
         }
-        started = await _rfid.startInventoryScanning(power: power);
+        started = await _rfid.startScanning(
+          power: power,
+          inventory: true,
+        );
       }
       if (_closed || _stopRequested) {
         if (started || _rfid.isScanning) await _rfid.stopScanning();
@@ -183,10 +202,7 @@ class _TrayViewScreenState extends State<TrayViewScreen> {
     if (key.isEmpty) return;
     _noteSeen(key);
     final known = _onTray[key];
-    if (known != null) {
-      known.lastSeenMs = DateTime.now().millisecondsSinceEpoch;
-      return;
-    }
+    if (known != null) return;
     if (!_lookupPending.add(key)) return;
     unawaited(_resolve(key));
   }
@@ -196,14 +212,12 @@ class _TrayViewScreenState extends State<TrayViewScreen> {
       final item = await _db.findBulkItemByScanKey(key);
       if (_closed || item == null || !_linkReady) return;
       final id = _itemKey(item);
-      final now = DateTime.now().millisecondsSinceEpoch;
       final existing = _onTray[id];
       if (existing != null) {
-        existing.lastSeenMs = now;
         _onTray[key] = existing;
         return;
       }
-      final row = _TrayOnTray(item)..lastSeenMs = now;
+      final row = _TrayOnTray(item);
       _onTray[id] = row;
       _onTray[key] = row;
       _recompute();
@@ -254,32 +268,6 @@ class _TrayViewScreenState extends State<TrayViewScreen> {
     return 'id:${item.bulkItemId}';
   }
 
-  void _dropLeftTags() {
-    _maybeSettle();
-    if (_closed || _onTray.isEmpty || !_rfid.isScanning) {
-      return;
-    }
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final stale = <String>[];
-    final seenItems = <_TrayOnTray>{};
-    for (final entry in _onTray.entries) {
-      if (!seenItems.add(entry.value)) continue;
-      if (now - entry.value.lastSeenMs >= 3000) stale.add(entry.key);
-    }
-    if (stale.isEmpty) return;
-    final drop = stale.map((key) => _onTray[key]).toSet();
-    final gone = _onTray.entries
-        .where((entry) => drop.contains(entry.value))
-        .map((entry) => entry.key)
-        .toList();
-    _onTray.removeWhere((_, row) => drop.contains(row));
-    for (final key in gone) {
-      _seenKeys.remove(key);
-    }
-    _recompute();
-    if (mounted) setState(() {});
-  }
-
   void _recompute() {
     final rows = <_TrayOnTray>{};
     for (final row in _onTray.values) {
@@ -289,8 +277,8 @@ class _TrayViewScreenState extends State<TrayViewScreen> {
     var net = 0.0;
     var pieces = 0;
     for (final row in rows) {
-      gross += _weight(row.item.grossWeight);
-      net += _weight(row.item.netWeight);
+      gross += _itemGross(row.item);
+      net += _itemNet(row.item);
       final pcs = row.item.pcs;
       pieces += pcs > 0 ? pcs : 1;
     }
@@ -299,7 +287,41 @@ class _TrayViewScreenState extends State<TrayViewScreen> {
     _pieces = pieces;
   }
 
-  double _weight(String raw) => double.tryParse(raw.trim()) ?? 0;
+  double _itemGross(BulkItem item) {
+    final labelled = _weight(item.labelledTotalWt);
+    if (labelled != 0) return labelled;
+    final text = _weight(item.grossWeight);
+    if (text != 0) return text;
+    if (item.totalGwt != 0) return item.totalGwt;
+    if (item.totalWt != 0) return item.totalWt;
+    if (item.matchGwt != 0) return item.matchGwt;
+    return 0;
+  }
+
+  double _itemNet(BulkItem item) {
+    final text = _weight(item.netWeight);
+    if (text != 0) return text;
+    if (item.totalNetWt != 0) return item.totalNetWt;
+    if (item.matchNetWt != 0) return item.matchNetWt;
+    final gross = _itemGross(item);
+    final stone = _weight(item.stoneWeight);
+    final stoneWt = stone != 0 ? stone : item.totalStoneWt;
+    if (gross != 0 && stoneWt > 0 && gross > stoneWt) {
+      return gross - stoneWt;
+    }
+    return gross;
+  }
+
+  double _weight(String raw) {
+    var s = raw.trim();
+    if (s.isEmpty) return 0;
+    s = s.replaceAll(',', '');
+    final direct = double.tryParse(s);
+    if (direct != null) return direct;
+    final match = RegExp(r'-?\d+(?:\.\d+)?').firstMatch(s);
+    if (match == null) return 0;
+    return double.tryParse(match.group(0)!) ?? 0;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -381,13 +403,25 @@ class _TrayViewScreenState extends State<TrayViewScreen> {
                             onPressed: _onStartPressed,
                           ),
                         ),
-                        const SizedBox(width: 12),
+                        const SizedBox(width: 8),
                         Expanded(
                           child: _ScanButton(
                             label: s.stop,
                             filled: false,
                             enabled: _weStartedScan || _startInFlight,
                             onPressed: _onStopPressed,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: _ScanButton(
+                            label: s.clearBtn,
+                            filled: false,
+                            outlineColor: const Color(0xFF5231A7),
+                            enabled: _onTray.isNotEmpty ||
+                                _weStartedScan ||
+                                _startInFlight,
+                            onPressed: _onClearPressed,
                           ),
                         ),
                       ],
@@ -512,16 +546,19 @@ class _Figure extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        FittedBox(
-          fit: BoxFit.scaleDown,
-          child: Text(
-            value,
-            textAlign: TextAlign.center,
-            style: AppFonts.poppins(
-              fontSize: valueSize,
-              fontWeight: FontWeight.w700,
-              color: const Color(0xFF1A1A1A),
-              height: 1.05,
+        SizedBox(
+          width: double.infinity,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              value,
+              textAlign: TextAlign.center,
+              style: AppFonts.poppins(
+                fontSize: valueSize,
+                fontWeight: FontWeight.w700,
+                color: const Color(0xFF1A1A1A),
+                height: 1.05,
+              ),
             ),
           ),
         ),
@@ -548,12 +585,14 @@ class _ScanButton extends StatelessWidget {
     required this.filled,
     required this.enabled,
     required this.onPressed,
+    this.outlineColor = const Color(0xFFD32940),
   });
 
   final String label;
   final bool filled;
   final bool enabled;
   final VoidCallback onPressed;
+  final Color outlineColor;
 
   @override
   Widget build(BuildContext context) {
@@ -582,12 +621,15 @@ class _ScanButton extends StatelessWidget {
               borderRadius: BorderRadius.circular(10),
             ),
           ),
-          child: Text(
-            label,
-            style: AppFonts.poppins(
-              fontSize: 16,
-              fontWeight: FontWeight.w600,
-              color: Colors.white,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              label,
+              style: AppFonts.poppins(
+                fontSize: 16,
+                fontWeight: FontWeight.w600,
+                color: Colors.white,
+              ),
             ),
           ),
         ),
@@ -596,20 +638,23 @@ class _ScanButton extends StatelessWidget {
     return OutlinedButton(
       onPressed: enabled ? onPressed : null,
       style: OutlinedButton.styleFrom(
-        foregroundColor: const Color(0xFFD32940),
+        foregroundColor: outlineColor,
         disabledForegroundColor: Colors.grey,
         minimumSize: const Size.fromHeight(48),
         side: BorderSide(
-          color: enabled ? const Color(0xFFD32940) : Colors.grey.shade400,
+          color: enabled ? outlineColor : Colors.grey.shade400,
         ),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       ),
-      child: Text(
-        label,
-        style: AppFonts.poppins(
-          fontSize: 16,
-          fontWeight: FontWeight.w600,
-          color: enabled ? const Color(0xFFD32940) : Colors.grey,
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Text(
+          label,
+          style: AppFonts.poppins(
+            fontSize: 16,
+            fontWeight: FontWeight.w600,
+            color: enabled ? outlineColor : Colors.grey,
+          ),
         ),
       ),
     );
