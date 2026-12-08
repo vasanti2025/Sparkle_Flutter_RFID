@@ -36,8 +36,9 @@ class ApiService {
     _dio.options.connectTimeout = const Duration(seconds: 60);
     _dio.options.receiveTimeout = const Duration(minutes: 5);
     _dio.options.sendTimeout = const Duration(minutes: 5);
-    // Default to rrgold; interceptor overrides when a custom API is saved.
     _dio.options.baseUrl = PrefService.defaultApiBaseUrl;
+    _dio.options.headers['Content-Type'] = 'application/json';
+    _dio.options.headers['Accept'] = 'application/json';
     
     // Debug-only API logging.
     if (kDebugMode) {
@@ -48,13 +49,7 @@ class ApiService {
     _dio.interceptors.add(InterceptorsWrapper(
       onRequest: (options, handler) {
         options.baseUrl = _prefService.getEffectiveApiBaseUrl();
-        
-        // Add auth token if available
-        final token = _prefService.getToken();
-        if (token != null && token.isNotEmpty) {
-          options.headers['Authorization'] = 'Bearer $token';
-        }
-        
+        _applyApiHeaders(options.headers, options.data);
         return handler.next(options);
       },
       onError: (err, handler) async {
@@ -70,10 +65,7 @@ class ApiService {
             try {
               final req = err.requestOptions;
               req.extra['session_retried'] = true;
-              final token = _prefService.getToken();
-              if (token != null && token.isNotEmpty) {
-                req.headers['Authorization'] = 'Bearer $token';
-              }
+              _applyApiHeaders(req.headers, req.data);
               final response = await _dio.fetch(req);
               return handler.resolve(response);
             } catch (_) {
@@ -84,6 +76,18 @@ class ApiService {
         return handler.next(err);
       },
     ));
+  }
+
+  /// Every API call: JSON content type, and the login token when one is saved.
+  void _applyApiHeaders(Map<String, dynamic> headers, Object? data) {
+    if (data is! FormData) {
+      headers['Content-Type'] = 'application/json';
+    }
+    headers['Accept'] = 'application/json';
+    final token = _prefService.getToken()?.trim() ?? '';
+    if (token.isEmpty) return;
+    headers['Authorization'] =
+        token.toLowerCase().startsWith('bearer ') ? token : 'Bearer $token';
   }
 
   /// Display-only: no-internet transport errors only. All other messages stay as-is.

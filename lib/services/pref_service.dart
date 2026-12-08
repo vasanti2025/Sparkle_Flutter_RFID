@@ -350,7 +350,7 @@ class PrefService {
   Future<void> saveCustomApi(String url) async {
     final trimmed = url.trim();
     if (trimmed.isEmpty) {
-      // No custom URL → use default rrgold server (same as Sparkle)
+      // No custom URL → use the QA RFID server.
       await _store.remove(_keyCustomApiUrl);
       return;
     }
@@ -364,16 +364,16 @@ class PrefService {
     await _store.setString(_keyCustomApiUrl, finalUrl);
   }
 
-  /// Raw saved custom API (null/empty means use default rrgold).
+  /// Raw saved custom API (null/empty means use the QA RFID server).
   String? getCustomApi() {
     final v = _store.getString(_keyCustomApiUrl)?.trim();
     if (v == null || v.isEmpty) return null;
     return v;
   }
 
-  static const String defaultApiBaseUrl = 'https://rrgold.loyalstring.co.in/';
+  static const String defaultApiBaseUrl = 'https://qa-rfid-api.sparklerfid.net/';
 
-  /// Effective API base URL — custom if set, otherwise rrgold default.
+  /// Effective API base URL — custom if set, otherwise the QA RFID server.
   String getEffectiveApiBaseUrl() {
     var url = getCustomApi() ?? '';
     if (url.isEmpty) {
