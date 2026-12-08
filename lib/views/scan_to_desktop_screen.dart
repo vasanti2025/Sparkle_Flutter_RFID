@@ -14,6 +14,7 @@ import '../services/db_service.dart';
 import '../services/pref_service.dart';
 import '../services/api_service.dart';
 import '../services/email_service.dart';
+import '../services/desktop_scan_export.dart';
 import '../utils/tag_scan_batcher.dart';
 import '../utils/app_dropdown.dart';
 import '../utils/app_dialogs.dart';
@@ -46,6 +47,7 @@ class _ScanToDesktopScreenState extends State<ScanToDesktopScreen> {
   final Set<String> _seenEpcs = {};
   HttpServer? _server;
   final Set<WebSocket> _desktopSockets = {};
+  final Set<WebSocket> _saveSockets = {};
   Timer? _serverRetry;
   bool _closingServer = false;
   /// Full scan JSON for HTTP /rfid-data. Local WiFi Mode also pushes this live over WebSocket.
@@ -63,6 +65,9 @@ class _ScanToDesktopScreenState extends State<ScanToDesktopScreen> {
   final List<DesktopTag> _pendingTags = [];
   Timer? _uiFlushTimer;
   bool _assignRfidDialogOpen = false;
+  final Map<String, Completer<String>> _saveAcks = {};
+  int _desktopExportSerial = 0;
+  String _lastDesktopExportSignature = '';
 
   String shortSerial(String? serial) {
     if (serial == null || serial.isEmpty) return 'A';
@@ -235,11 +240,7 @@ class _ScanToDesktopScreenState extends State<ScanToDesktopScreen> {
         request.response
           ..statusCode = HttpStatus.ok
           ..headers.contentType = ContentType.html
-          ..write(
-            '<html><body><h2>RFID Local Server Running</h2>'
-            '<p>HTTP: <b>/rfid-data</b></p>'
-            '<p>WebSocket: <b>/rfid-ws</b></p></body></html>',
-          );
+          ..write(sparkleDesktopPageHtml);
       }
       await request.response.close();
     } catch (e) {
@@ -249,12 +250,30 @@ class _ScanToDesktopScreenState extends State<ScanToDesktopScreen> {
 
   Future<void> _acceptDesktopSocket(HttpRequest request) async {
     final path = request.uri.path;
-    if (path != '/rfid-ws' && path != '/rfid-data') {
+    if (path != '/rfid-ws' && path != '/rfid-data' && path != '/sparkle-save-ws') {
       request.response.statusCode = HttpStatus.notFound;
       await request.response.close();
       return;
     }
     final socket = await WebSocketTransformer.upgrade(request);
+    if (path == '/sparkle-save-ws') {
+      _saveSockets.add(socket);
+      if (_localWifiLive() && _desktopScans.isNotEmpty && !_isScanning) {
+        unawaited(_exportWifiScanFiles(
+          List<Map<String, String>>.from(_tagPayload(_desktopScans)),
+        ));
+      }
+      socket.listen(
+        _onDesktopSocketMessage,
+        onDone: () => _saveSockets.remove(socket),
+        onError: (Object e) {
+          _saveSockets.remove(socket);
+          debugPrint('Desktop save socket closed: $e');
+        },
+        cancelOnError: true,
+      );
+      return;
+    }
     _desktopSockets.add(socket);
     if (_localWifiLive()) {
       _sendSocket(socket, _syncMessage());
@@ -270,11 +289,26 @@ class _ScanToDesktopScreenState extends State<ScanToDesktopScreen> {
     );
   }
 
+  void _onDesktopSocketMessage(dynamic message) {
+    if (message is! String || message.isEmpty) return;
+    try {
+      final decoded = json.decode(message);
+      if (decoded is! Map || decoded['type'] != 'save-ack') return;
+      final name = decoded['fileName']?.toString() ?? '';
+      final completer = _saveAcks.remove(name);
+      if (completer == null || completer.isCompleted) return;
+      final ok = decoded['ok'] == true;
+      final reason = decoded['reason']?.toString() ?? '';
+      completer.complete(ok ? 'ok' : (reason == 'need-folder' ? 'need-folder' : 'fail'));
+    } catch (_) {}
+  }
+
   void _sendSocket(WebSocket socket, String message) {
     try {
       socket.add(message);
     } catch (e) {
       _desktopSockets.remove(socket);
+      _saveSockets.remove(socket);
       debugPrint('Desktop WebSocket send failed: $e');
     }
   }
@@ -356,6 +390,12 @@ class _ScanToDesktopScreenState extends State<ScanToDesktopScreen> {
       } catch (_) {}
     }
     _desktopSockets.clear();
+    for (final socket in _saveSockets.toList()) {
+      try {
+        await socket.close();
+      } catch (_) {}
+    }
+    _saveSockets.clear();
     await _server?.close(force: true);
     _server = null;
   }
@@ -400,7 +440,7 @@ class _ScanToDesktopScreenState extends State<ScanToDesktopScreen> {
     }
 
     if (toAdd.isEmpty) {
-      if (_isSingleScan) unawaited(_stopScanning());
+      if (_isSingleScan) unawaited(_stopScanning(saveDesktopFiles: true));
       return;
     }
 
@@ -410,7 +450,7 @@ class _ScanToDesktopScreenState extends State<ScanToDesktopScreen> {
     _flushPendingTagsNow();
 
     if (_isSingleScan) {
-      unawaited(_stopScanning());
+      unawaited(_stopScanning(saveDesktopFiles: true));
     }
 
     unawaited(_fillRfidCodes(toAdd));
@@ -455,7 +495,7 @@ class _ScanToDesktopScreenState extends State<ScanToDesktopScreen> {
     if (_scanBusy) return;
 
     if (_isScanning && _isSingleScan) {
-      await _stopScanning();
+      await _stopScanning(saveDesktopFiles: true);
       return;
     }
 
@@ -496,7 +536,7 @@ class _ScanToDesktopScreenState extends State<ScanToDesktopScreen> {
 
       _singleScanTimer = Timer(const Duration(seconds: 2), () {
         if (_isSingleScan && _isScanning) {
-          unawaited(_stopScanning());
+          unawaited(_stopScanning(saveDesktopFiles: true));
         }
       });
     } finally {
@@ -509,7 +549,7 @@ class _ScanToDesktopScreenState extends State<ScanToDesktopScreen> {
     if (_scanBusy) return;
 
     if (_isScanning && !_isSingleScan) {
-      await _stopScanning();
+      await _stopScanning(saveDesktopFiles: true);
       return;
     }
 
@@ -546,7 +586,7 @@ class _ScanToDesktopScreenState extends State<ScanToDesktopScreen> {
     }
   }
 
-  Future<void> _stopScanning() async {
+  Future<void> _stopScanning({bool saveDesktopFiles = false}) async {
     _scanGeneration++;
     _singleScanTimer?.cancel();
     _tagBatcher.flushNow();
@@ -567,11 +607,15 @@ class _ScanToDesktopScreenState extends State<ScanToDesktopScreen> {
     await _rfidService.haltScan();
     _tagBatcher.flushNow();
     _flushPendingTagsNow();
+    if (saveDesktopFiles) {
+      final snapshot = List<Map<String, String>>.from(_tagPayload(_desktopScans));
+      unawaited(_exportWifiScanFiles(snapshot));
+    }
   }
 
   void _handleHardwareTrigger() {
     if (_isScanning) {
-      unawaited(_stopScanning());
+      unawaited(_stopScanning(saveDesktopFiles: true));
     } else {
       unawaited(_startGScan());
     }
@@ -813,7 +857,7 @@ class _ScanToDesktopScreenState extends State<ScanToDesktopScreen> {
     _scanBusy = true;
     if (mounted) setState(() {});
     try {
-      await _stopScanning();
+      await _stopScanning(saveDesktopFiles: true);
       _tagBatcher.flushNow();
       _pendingTags.clear();
       _uiFlushTimer?.cancel();
@@ -864,6 +908,208 @@ class _ScanToDesktopScreenState extends State<ScanToDesktopScreen> {
         duration: duration,
       ),
     );
+  }
+
+  Future<int> _takeDesktopFileNumber(String kind) async {
+    final prefs = await SharedPreferences.getInstance();
+    final key = 'sparkle_desktop_${kind}_index';
+    final next = (prefs.getInt(key) ?? 0) + 1;
+    await prefs.setInt(key, next);
+    return next;
+  }
+
+  Future<void> _toastOpenDesktop() async {
+    final ip = await _deviceWifiIp();
+    if (!mounted) return;
+    final url = ip.isEmpty ? 'http://DEVICE:8080/' : 'http://$ip:8080/';
+    _showToast(
+      context.sRead.desktopChooseFolder(url),
+      duration: const Duration(seconds: 6),
+    );
+  }
+
+  void _toastFileResult(String result, String fileName) {
+    if (!mounted) return;
+    if (result == 'ok' || result == 'local' || result == 'timeout') {
+      _showToast(context.sRead.desktopFileSaved(fileName));
+      return;
+    }
+    if (result == 'need-folder' || result == 'no-socket') {
+      unawaited(_toastOpenDesktop());
+    }
+  }
+
+  /// Writes on this PC when the app is running on Windows.
+  /// Otherwise the laptop page at :8080 writes D:\Sparklerfid.
+  Future<String> _sendFileToDesktop(String fileName, List<int> bytes) async {
+    if (Platform.isWindows) {
+      try {
+        final dir = Directory(r'D:\Sparklerfid');
+        if (!await dir.exists()) {
+          await dir.create(recursive: true);
+        }
+        await File('${dir.path}\\$fileName').writeAsBytes(bytes, flush: true);
+        return 'local';
+      } catch (e) {
+        debugPrint('D:\\Sparklerfid save failed: $e');
+      }
+    }
+    if (_saveSockets.isEmpty) return 'no-socket';
+    final completer = Completer<String>();
+    _saveAcks[fileName] = completer;
+    final payload = json.encode({
+      'type': 'save-file',
+      'folder': 'Sparklerfid',
+      'fileName': fileName,
+      'dataBase64': base64Encode(bytes),
+    });
+    for (final socket in _saveSockets.toList()) {
+      _sendSocket(socket, payload);
+    }
+    try {
+      return await completer.future.timeout(
+        const Duration(seconds: 6),
+        onTimeout: () {
+          _saveAcks.remove(fileName);
+          return 'timeout';
+        },
+      );
+    } catch (_) {
+      _saveAcks.remove(fileName);
+      return 'fail';
+    }
+  }
+
+  Future<void> _exportDesktopFile(String kind) async {
+    if (!mounted) return;
+    if (!_localWifiLive()) {
+      _showToast(context.sRead.enableWifiToSaveDesktopFiles);
+      return;
+    }
+    final items = _tagPayload(_desktopScans);
+    if (items.isEmpty) {
+      _showToast(context.sRead.noTagsScannedYet);
+      return;
+    }
+    final clientCode = context.read<PrefService>().getEmployee()?.clientCode ?? '';
+    try {
+      if (kind == 'word') {
+        final rfids = <String>[
+          for (final item in items)
+            if ((item['RFIDCode'] ?? '').trim().isNotEmpty) item['RFIDCode']!.trim(),
+        ];
+        if (rfids.isEmpty) {
+          _showToast(context.sRead.noRfidForWord);
+          return;
+        }
+        final n = await _takeDesktopFileNumber('word');
+        final name = 'rfid data $n.doc';
+        final result = await _sendFileToDesktop(name, buildRfidWordFile(rfids));
+        _toastFileResult(result, name);
+        return;
+      }
+      final n = await _takeDesktopFileNumber('excel');
+      final name = 'excel data $n.xlsx';
+      final bytes = buildDesktopExcelFile(
+        clientCode: clientCode,
+        deviceId: _shortDeviceId,
+        items: items,
+      );
+      if (bytes == null) {
+        if (mounted) _showToast(context.sRead.failedToSendEmail);
+        return;
+      }
+      final result = await _sendFileToDesktop(name, bytes);
+      _toastFileResult(result, name);
+    } catch (e) {
+      debugPrint('Desktop file export failed: $e');
+      if (mounted) {
+        _showToast(context.sRead.failedWithMessage(UserFacingError.of(e)));
+      }
+    }
+  }
+
+  /// One new Word, Excel, and PDF for this scan. Word is RFID codes only.
+  Future<void> _exportWifiScanFiles(List<Map<String, String>> snapshot) async {
+    final serial = ++_desktopExportSerial;
+    await Future<void>.delayed(const Duration(milliseconds: 700));
+    if (serial != _desktopExportSerial || !mounted || !_localWifiLive()) return;
+    final live = _tagPayload(_desktopScans);
+    final items = live.isNotEmpty
+        ? List<Map<String, String>>.from(live)
+        : snapshot;
+    if (items.isEmpty) return;
+    final last = items.last;
+    final signature = '${items.length}|${last['EPC']}|${last['RFIDCode']}';
+    if (signature == _lastDesktopExportSignature) return;
+    if (_saveSockets.isEmpty && !Platform.isWindows) {
+      await _toastOpenDesktop();
+      return;
+    }
+
+    final clientCode = context.read<PrefService>().getEmployee()?.clientCode ?? '';
+    final saved = <String>[];
+    var askedForFolder = false;
+    var sent = false;
+    try {
+      final rfids = <String>[
+        for (final item in items)
+          if ((item['RFIDCode'] ?? '').trim().isNotEmpty) item['RFIDCode']!.trim(),
+      ];
+      if (rfids.isNotEmpty) {
+        final n = await _takeDesktopFileNumber('word');
+        final name = 'rfid data $n.doc';
+        final result = await _sendFileToDesktop(name, buildRfidWordFile(rfids));
+        sent = true;
+        if (result == 'ok' || result == 'local' || result == 'timeout') {
+          saved.add(name);
+        } else if (result == 'need-folder' || result == 'no-socket') {
+          askedForFolder = true;
+        }
+      }
+      final excelNo = await _takeDesktopFileNumber('excel');
+      final excelName = 'excel data $excelNo.xlsx';
+      final excelBytes = buildDesktopExcelFile(
+        clientCode: clientCode,
+        deviceId: _shortDeviceId,
+        items: items,
+      );
+      if (excelBytes != null) {
+        final result = await _sendFileToDesktop(excelName, excelBytes);
+        sent = true;
+        if (result == 'ok' || result == 'local' || result == 'timeout') {
+          saved.add(excelName);
+        } else if (result == 'need-folder' || result == 'no-socket') {
+          askedForFolder = true;
+        }
+      }
+      if (!mounted) return;
+      final pdfNo = await _takeDesktopFileNumber('pdf');
+      final pdfName = 'pdf data $pdfNo.pdf';
+      final pdfBytes = await buildDesktopPdfFile(
+        clientCode: clientCode,
+        deviceId: _shortDeviceId,
+        items: items,
+      );
+      final result = await _sendFileToDesktop(pdfName, pdfBytes);
+      sent = true;
+      if (result == 'ok' || result == 'local' || result == 'timeout') {
+        saved.add(pdfName);
+      } else if (result == 'need-folder' || result == 'no-socket') {
+        askedForFolder = true;
+      }
+    } catch (e) {
+      debugPrint('Wifi desktop files failed: $e');
+    }
+    if (!mounted) return;
+    if (sent) _lastDesktopExportSignature = signature;
+    if (saved.isNotEmpty) {
+      _showToast(
+        context.sRead.desktopFileSaved(saved.join(', ')),
+        duration: const Duration(seconds: 4),
+      );
+    }
+    if (askedForFolder) await _toastOpenDesktop();
   }
 
   Future<void> _showExportEmailDialog() async {
@@ -1111,6 +1357,22 @@ class _ScanToDesktopScreenState extends State<ScanToDesktopScreen> {
               style: GoogleFonts.poppins(color: Colors.white, fontWeight: FontWeight.w600),
             ),
             actions: [
+              PopupMenuButton<String>(
+                tooltip: s.desktopSaveFiles,
+                offset: const Offset(0, 45),
+                onSelected: (value) => unawaited(_exportDesktopFile(value)),
+                itemBuilder: (context) => [
+                  PopupMenuItem<String>(
+                    value: 'excel',
+                    child: Text(s.desktopExcel, style: GoogleFonts.poppins()),
+                  ),
+                  PopupMenuItem<String>(
+                    value: 'word',
+                    child: Text(s.desktopWord, style: GoogleFonts.poppins()),
+                  ),
+                ],
+                icon: const Icon(Icons.folder_open, color: Colors.white),
+              ),
               IconButton(
                 tooltip: s.exportExcel,
                 onPressed: _showExportEmailDialog,

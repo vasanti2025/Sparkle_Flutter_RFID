@@ -643,6 +643,15 @@ class AppStrings {
   String get localWifiModeEnabledMsg => _t('localWifiModeEnabledMsg');
   String localModeOpenOnDesktop(String url) =>
       _t('localModeOpenOnDesktop').replaceAll('{url}', url);
+  String get desktopExcel => _t('desktopExcel');
+  String get desktopWord => _t('desktopWord');
+  String get desktopSaveFiles => _t('desktopSaveFiles');
+  String desktopFileSaved(String name) =>
+      _t('desktopFileSaved').replaceAll('{name}', name);
+  String get enableWifiToSaveDesktopFiles => _t('enableWifiToSaveDesktopFiles');
+  String desktopChooseFolder(String url) =>
+      _t('desktopChooseFolder').replaceAll('{url}', url);
+  String get noRfidForWord => _t('noRfidForWord');
   String get deviceIpNotFoundSameWifi => _t('deviceIpNotFoundSameWifi');
   String get internetModeEnabled => _t('internetModeEnabled');
   String get trayMode => _t('trayMode');
@@ -1472,6 +1481,15 @@ class AppStrings {
       'pleaseConnectToWifi': 'Please connect to WiFi for Local Mode',
       'localWifiModeEnabledMsg': 'Local WiFi Mode Enabled',
       'localModeOpenOnDesktop': 'Local Mode: Open on desktop: {url}',
+      'desktopExcel': 'Excel',
+      'desktopWord': 'Word',
+      'desktopSaveFiles': 'Save to desktop',
+      'desktopFileSaved': 'Saved {name} in D:\\Sparklerfid',
+      'enableWifiToSaveDesktopFiles':
+          'Turn on Local WiFi Mode to save Word and Excel on the desktop',
+      'desktopChooseFolder':
+          'On the desktop open {url} and choose the D: drive',
+      'noRfidForWord': 'No RFID code to save in Word',
       'deviceIpNotFoundSameWifi':
           'Device IP not found. Connect RFID and desktop to same WiFi/hotspot.',
       'internetModeEnabled': 'Internet Mode Enabled',
@@ -2027,6 +2045,15 @@ class AppStrings {
       'pleaseConnectToWifi': 'स्थानीय मोड के लिए कृपया वाईफाई से कनेक्ट करें',
       'localWifiModeEnabledMsg': 'स्थानीय वाईफाई मोड सक्षम',
       'localModeOpenOnDesktop': 'लोकल मोड: डेस्कटॉप पर खोलें: {url}',
+      'desktopExcel': 'एक्सेल',
+      'desktopWord': 'वर्ड',
+      'desktopSaveFiles': 'डेस्कटॉप पर सहेजें',
+      'desktopFileSaved': 'D:\\Sparklerfid में {name} सहेजा गया',
+      'enableWifiToSaveDesktopFiles':
+          'डेस्कटॉप पर वर्ड और एक्सेल सहेजने के लिए लोकल वाईफाई मोड चालू करें',
+      'desktopChooseFolder':
+          'डेस्कटॉप पर {url} खोलें और D: ड्राइव चुनें',
+      'noRfidForWord': 'वर्ड में सहेजने के लिए कोई RFID कोड नहीं है',
       'deviceIpNotFoundSameWifi':
           'डिवाइस आईपी नहीं मिला। RFID और डेस्कटॉप को एक ही वाईफाई/हॉटस्पॉट से जोड़ें।',
       'internetModeEnabled': 'इंटरनेट मोड सक्षम',
@@ -2608,6 +2635,15 @@ class AppStrings {
       'pleaseConnectToWifi': 'يرجى الاتصال بشبكة WiFi للوضع المحلي',
       'localWifiModeEnabledMsg': 'تم تمكين وضع الواي فاي المحلي',
       'localModeOpenOnDesktop': 'الوضع المحلي: افتح على سطح المكتب: {url}',
+      'desktopExcel': 'إكسل',
+      'desktopWord': 'وورد',
+      'desktopSaveFiles': 'حفظ على سطح المكتب',
+      'desktopFileSaved': 'تم حفظ {name} في D:\\Sparklerfid',
+      'enableWifiToSaveDesktopFiles':
+          'فعّل وضع الواي فاي المحلي لحفظ وورد وإكسل على سطح المكتب',
+      'desktopChooseFolder':
+          'على سطح المكتب افتح {url} واختر محرك D:',
+      'noRfidForWord': 'لا يوجد رمز RFID لحفظه في وورد',
       'deviceIpNotFoundSameWifi':
           'لم يتم العثور على عنوان IP للجهاز. صِل جهاز RFID وسطح المكتب بنفس شبكة WiFi أو نقطة الاتصال.',
       'internetModeEnabled': 'تم تمكين وضع الإنترنت',
