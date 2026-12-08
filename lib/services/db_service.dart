@@ -258,14 +258,22 @@ END
       path,
       version: 11,
       onConfigure: (db) async {
-        await db.rawQuery('PRAGMA journal_mode=WAL;');
+        await db.rawQuery('PRAGMA busy_timeout=30000');
         await db.rawQuery('PRAGMA cache_size=-2048');
         await db.rawQuery('PRAGMA temp_store=MEMORY');
       },
+      onOpen: (db) async {
+        // After the version check. Changing journal mode before that can
+        // close the Android connection and make an existing database look new.
+        try {
+          await db.rawQuery('PRAGMA journal_mode=WAL');
+        } catch (_) {}
+      },
       onCreate: (db, version) async {
-        // Create bulk_items table
+        // IF NOT EXISTS: a database that already has tables can still report
+        // version 0. Recreating bulk_items would hide every branch.
         await db.execute('''
-          CREATE TABLE bulk_items (
+          CREATE TABLE IF NOT EXISTS bulk_items (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             bulkItemId INTEGER,
             productName TEXT,
@@ -329,22 +337,22 @@ END
         ''');
 
         // Create indexes for faster matching and bulk sync
-        await db.execute('CREATE INDEX idx_bulk_items_epc ON bulk_items(epc)');
+        await db.execute('CREATE INDEX IF NOT EXISTS idx_bulk_items_epc ON bulk_items(epc)');
         await db.execute(
-          'CREATE INDEX idx_bulk_items_bulkItemId ON bulk_items(bulkItemId)',
+          'CREATE INDEX IF NOT EXISTS idx_bulk_items_bulkItemId ON bulk_items(bulkItemId)',
         );
-        await db.execute('CREATE INDEX idx_bulk_items_counterName ON bulk_items(counterName)');
-        await db.execute('CREATE INDEX idx_bulk_items_boxName ON bulk_items(boxName)');
-        await db.execute('CREATE INDEX idx_bulk_items_branchName ON bulk_items(branchName)');
-        await db.execute('CREATE INDEX idx_bulk_items_category ON bulk_items(category)');
-        await db.execute('CREATE INDEX idx_bulk_items_productName ON bulk_items(productName)');
-        await db.execute('CREATE INDEX idx_bulk_items_design ON bulk_items(design)');
-        await db.execute('CREATE INDEX idx_bulk_items_rfid ON bulk_items(rfid)');
-        await db.execute('CREATE INDEX idx_bulk_items_itemCode ON bulk_items(itemCode)');
+        await db.execute('CREATE INDEX IF NOT EXISTS idx_bulk_items_counterName ON bulk_items(counterName)');
+        await db.execute('CREATE INDEX IF NOT EXISTS idx_bulk_items_boxName ON bulk_items(boxName)');
+        await db.execute('CREATE INDEX IF NOT EXISTS idx_bulk_items_branchName ON bulk_items(branchName)');
+        await db.execute('CREATE INDEX IF NOT EXISTS idx_bulk_items_category ON bulk_items(category)');
+        await db.execute('CREATE INDEX IF NOT EXISTS idx_bulk_items_productName ON bulk_items(productName)');
+        await db.execute('CREATE INDEX IF NOT EXISTS idx_bulk_items_design ON bulk_items(design)');
+        await db.execute('CREATE INDEX IF NOT EXISTS idx_bulk_items_rfid ON bulk_items(rfid)');
+        await db.execute('CREATE INDEX IF NOT EXISTS idx_bulk_items_itemCode ON bulk_items(itemCode)');
 
         // Create rfid_tags table
         await db.execute('''
-          CREATE TABLE rfid_tags (
+          CREATE TABLE IF NOT EXISTS rfid_tags (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             BarcodeNumber TEXT UNIQUE,
             TidValue TEXT,
@@ -356,19 +364,19 @@ END
         ''');
 
         await db.execute(
-          'CREATE INDEX idx_rfid_tags_barcode ON rfid_tags(BarcodeNumber)',
+          'CREATE INDEX IF NOT EXISTS idx_rfid_tags_barcode ON rfid_tags(BarcodeNumber)',
         );
         await db.execute(
-          'CREATE INDEX idx_rfid_tags_tid ON rfid_tags(TidValue)',
+          'CREATE INDEX IF NOT EXISTS idx_rfid_tags_tid ON rfid_tags(TidValue)',
         );
-        await db.execute('CREATE INDEX idx_bulk_items_tid ON bulk_items(tid)');
+        await db.execute('CREATE INDEX IF NOT EXISTS idx_bulk_items_tid ON bulk_items(tid)');
 
-        await db.execute('CREATE TABLE local_categories (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE)');
-        await db.execute('CREATE TABLE local_products (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE)');
-        await db.execute('CREATE TABLE local_designs (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE)');
+        await db.execute('CREATE TABLE IF NOT EXISTS local_categories (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE)');
+        await db.execute('CREATE TABLE IF NOT EXISTS local_products (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE)');
+        await db.execute('CREATE TABLE IF NOT EXISTS local_designs (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE)');
 
         await db.execute('''
-          CREATE TABLE location_table (
+          CREATE TABLE IF NOT EXISTS location_table (
             Id INTEGER PRIMARY KEY,
             ClientCode TEXT,
             UserId INTEGER,

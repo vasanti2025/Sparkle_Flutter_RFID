@@ -4,8 +4,6 @@ import 'package:provider/provider.dart';
 import '../l10n/l10n_extension.dart';
 import '../services/pref_service.dart';
 import '../viewmodels/product_view_model.dart';
-import '../viewmodels/settings_view_model.dart';
-
 /// Joins multi-selected inventory filter names for scan display / DB IN clause.
 const String kInventoryFilterSeparator = '\u001F';
 
@@ -48,46 +46,19 @@ class _InventoryMenuScreenState extends State<InventoryMenuScreen> {
       if (!context.read<PrefService>().isWholesaleLoginUser()) return;
       setState(() => _isLoading = true);
       try {
-        final settings = context.read<SettingsViewModel>();
-        await settings.ensureDeviceId();
-        await settings.loadWholesaleMasters();
-        if (!mounted) return;
-        final existing = _savedWholesaleBranchLabel(settings);
         final list = await viewModel.getBranches();
         if (!mounted) return;
-        final branches = List<String>.from(list);
-        String? already;
-        if (existing.isNotEmpty) {
-          for (final name in branches) {
-            if (name.trim().toLowerCase() == existing.toLowerCase()) {
-              already = name;
-              break;
-            }
-          }
-          already ??= existing;
-          if (!branches.any((name) => name.trim().toLowerCase() == existing.toLowerCase())) {
-            branches.insert(0, existing);
-          }
-        }
-        if (branches.isEmpty) {
+        if (list.isEmpty) {
           _showToast(s.noBranchesFound);
         } else {
-          final savedName = already ?? '';
           _showMultiSelectionDialog(
             title: s.branch,
-            items: branches,
-            initialSelected: savedName.isEmpty ? const [] : [savedName],
+            items: list,
             onConfirm: (vals) {
-              final includeSaved = savedName.isNotEmpty &&
-                  !vals.any((name) => name.trim().toLowerCase() == savedName.toLowerCase());
-              final chosen = <String>[
-                if (includeSaved) savedName,
-                ...vals,
-              ];
               Navigator.pushNamed(
                 context,
                 '/scan_missing_stocks',
-                arguments: {'branches': chosen},
+                arguments: {'branches': vals},
               );
             },
           );
@@ -155,19 +126,6 @@ class _InventoryMenuScreenState extends State<InventoryMenuScreen> {
         setState(() => _isLoading = false);
       }
     }
-  }
-
-  String _savedWholesaleBranchLabel(SettingsViewModel settings) {
-    final branches = settings.scanPopupBranches;
-    if (branches.isNotEmpty) {
-      final name = branches.first.name.trim();
-      if (name.isNotEmpty) return name;
-      if (branches.first.id > 0) return '${branches.first.id}';
-    }
-    final name = settings.lastSelectedWholesaleBranchName.trim();
-    if (name.isNotEmpty) return name;
-    final id = settings.lastSelectedWholesaleBranchId;
-    return id > 0 ? '$id' : '';
   }
 
   void _navigateToScanDisplay(String filterType, List<String> filterValues) {

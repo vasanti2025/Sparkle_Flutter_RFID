@@ -144,7 +144,6 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
       db = await openDatabase(
         dbPath,
         onConfigure: (database) async {
-          await database.rawQuery('PRAGMA journal_mode=WAL;');
           await database.rawQuery('PRAGMA busy_timeout=30000;');
         },
       );
@@ -273,10 +272,12 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
         'status': 'init',
         'message': 'Building indexes...',
       });
+      // journal_mode change closes the Android connection. Reopen first so
+      // indexes and the normal pragmas run on a live database.
+      db = await _reopenAfterBulkInsert(db, dbPath);
       await _createBulkSecondaryIndexes(db);
       await db.execute(_createRfidTagsSql);
       await _createRfidIndexes(db);
-      await _restoreDbPragmas(db);
 
       sendPort.send({
         'status': 'completed',
@@ -288,13 +289,11 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
     } catch (e) {
       if (db != null) {
         try {
+          db = await _reopenAfterBulkInsert(db, dbPath);
           await db.execute(_createBulkItemsSql);
           await _createBulkSecondaryIndexes(db);
           await db.execute(_createRfidTagsSql);
           await _createRfidIndexes(db);
-        } catch (_) {}
-        try {
-          await _restoreDbPragmas(db);
         } catch (_) {}
       }
       sendPort.send({
@@ -325,14 +324,24 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
     } catch (_) {}
   }
 
-  static Future<void> _restoreDbPragmas(Database db) async {
-    try {
-      await db.rawQuery('PRAGMA journal_mode = WAL');
-    } catch (_) {}
-    await db.rawQuery('PRAGMA synchronous = NORMAL');
+  /// Exclusive mode plus a journal change makes Android close the native
+  /// database. The next statement then throws "attempt to re-open an
+  /// already-closed object". Close our handle and open a fresh one in WAL.
+  static Future<Database> _reopenAfterBulkInsert(Database db, String dbPath) async {
     try {
       await db.rawQuery('PRAGMA locking_mode = NORMAL');
     } catch (_) {}
+    try {
+      await db.close();
+    } catch (_) {}
+    return openDatabase(
+      dbPath,
+      onConfigure: (database) async {
+        await database.rawQuery('PRAGMA busy_timeout=30000;');
+        await database.rawQuery('PRAGMA journal_mode=WAL;');
+        await database.rawQuery('PRAGMA synchronous=NORMAL;');
+      },
+    );
   }
 
   static Future<HttpClientResponse> _postStockSearch({

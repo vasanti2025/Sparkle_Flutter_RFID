@@ -2724,6 +2724,16 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
                 onSearchUnmatched: () {
                   unawaited(_openSearchUnmatched());
                 },
+                showUploadedList:
+                    context.read<PrefService>().isUploadedListLoginUser(),
+                onUploadedList: () {
+                  setState(() => _showMenu = false);
+                  Navigator.pushNamed(
+                    context,
+                    '/search',
+                    arguments: {'listKey': 'uploadedList'},
+                  );
+                },
               ),
           ],
         ),

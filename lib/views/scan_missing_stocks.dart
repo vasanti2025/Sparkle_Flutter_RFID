@@ -420,7 +420,7 @@ class _ScanMissingStocksScreenState extends State<ScanMissingStocksScreen> {
     );
   }
 
-  /// Selected branches go in one request as BranchAddress: ["1003", "1007"].
+  /// One request per branch. The API treats an address array as one joined name.
   Future<List<dynamic>?> _missingRowsForBranches({
     required ApiService api,
     required String clientCode,
@@ -439,11 +439,25 @@ class _ScanMissingStocksScreenState extends State<ScanMissingStocksScreen> {
       if (seen.add(trimmed.toLowerCase())) addresses.add(trimmed);
     }
     if (addresses.isEmpty) return null;
-    return api.getStockTakingUnmatchedListByAddresses(
-      clientCode: clientCode,
-      branchAddresses: addresses,
-      stockTakingDate: date,
-    );
+    final merged = <dynamic>[];
+    Object? lastError;
+    var loaded = 0;
+    for (final address in addresses) {
+      try {
+        final rows = await api.getStockTakingUnmatchedList(
+          clientCode: clientCode,
+          branchAddress: address,
+          stockTakingDate: date,
+          debugTag: 'MissingStock',
+        );
+        loaded++;
+        merged.addAll(rows);
+      } catch (e) {
+        lastError = e;
+      }
+    }
+    if (loaded == 0 && lastError != null) throw lastError;
+    return merged;
   }
 
   Future<void> _loadMissingStocks({bool skipBranchPrompt = false}) async {
