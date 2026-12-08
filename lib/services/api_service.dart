@@ -13,6 +13,16 @@ import 'pref_service.dart';
 import 'session_lifecycle.dart';
 import '../utils/user_facing_error.dart';
 
+class ClientItemCodesResult {
+  final List<dynamic> items;
+  final String searchSessionId;
+
+  const ClientItemCodesResult({
+    required this.items,
+    this.searchSessionId = '',
+  });
+}
+
 class ApiService {
   static const String defaultBaseUrl = PrefService.defaultApiBaseUrl;
   
@@ -431,6 +441,7 @@ class ApiService {
     required String clientCode,
     required String branchAddress,
     required String stockTakingDate,
+    String debugTag = '',
   }) {
     return _getStockTakingList(
       path: 'api/ProductMaster/GetStockTakingUnmatchedList',
@@ -438,6 +449,7 @@ class ApiService {
       branchAddress: branchAddress,
       stockTakingDate: stockTakingDate,
       failureMessage: 'Failed to load missing stocks',
+      debugTag: debugTag,
     );
   }
 
@@ -458,6 +470,90 @@ class ApiService {
       stockTakingDate: stockTakingDate,
       failureMessage: 'Failed to load matched stocks',
     );
+  }
+
+  /// Flat item codes already uploaded for a client.
+  /// `GET api/LabelStockSearch/GetClientItemCodes`
+  Future<ClientItemCodesResult> getClientItemCodes({
+    required String clientCode,
+    String? searchQuery,
+  }) async {
+    final params = <String, dynamic>{'clientCode': clientCode};
+    final query = searchQuery?.trim() ?? '';
+    if (query.isNotEmpty) params['searchQuery'] = query;
+    try {
+      final response = await _dio.get(
+        'api/LabelStockSearch/GetClientItemCodes',
+        queryParameters: params,
+      );
+      final data = response.data;
+      if (data is Map && data['Success'] == false) {
+        final message = data['Message']?.toString().trim();
+        throw Exception(
+          message != null && message.isNotEmpty ? message : 'Failed to load uploaded list',
+        );
+      }
+      if (response.statusCode == 200) {
+        return ClientItemCodesResult(
+          items: _rowsFromItemCodeEnvelope(data),
+          searchSessionId: _searchSessionFromBody(data),
+        );
+      }
+      throw Exception('Failed to load uploaded list');
+    } on DioException catch (e) {
+      final server = e.response?.data;
+      if (server is Map && server['Message'] != null) {
+        final message = server['Message'].toString().trim();
+        if (message.isNotEmpty) throw Exception(message);
+      }
+      throw Exception(_keepOrNoInternet(e, 'Failed to load uploaded list: ${e.message}'));
+    }
+  }
+
+  /// `POST api/LabelStockSearch/RemoveItem`
+  /// One code uses `itemCode`. More than one uses `itemCodes`.
+  Future<void> removeLabelStockItems({
+    required String clientCode,
+    required String searchSessionId,
+    required List<String> itemCodes,
+  }) async {
+    final codes = itemCodes
+        .map((code) => code.trim())
+        .where((code) => code.isNotEmpty)
+        .toList(growable: false);
+    if (codes.isEmpty) return;
+    final body = <String, dynamic>{
+      'clientCode': clientCode,
+      'searchSessionId': searchSessionId,
+    };
+    if (codes.length == 1) {
+      body['itemCode'] = codes.first;
+    } else {
+      body['itemCodes'] = codes;
+    }
+    try {
+      final response = await _dio.post(
+        'api/LabelStockSearch/RemoveItem',
+        data: body,
+      );
+      final data = response.data;
+      if (data is Map && data['Success'] == false) {
+        final message = data['Message']?.toString().trim();
+        throw Exception(
+          message != null && message.isNotEmpty ? message : 'Failed to remove items',
+        );
+      }
+      final code = response.statusCode ?? 0;
+      if (code >= 200 && code < 300) return;
+      throw Exception('Failed to remove items');
+    } on DioException catch (e) {
+      final server = e.response?.data;
+      if (server is Map && server['Message'] != null) {
+        final message = server['Message'].toString().trim();
+        if (message.isNotEmpty) throw Exception(message);
+      }
+      throw Exception(_keepOrNoInternet(e, 'Failed to remove items: ${e.message}'));
+    }
   }
 
   /// Unmatched stock-taking list for a numeric branch / counter / box id.
@@ -488,6 +584,7 @@ class ApiService {
     int? branchId,
     int? counterId,
     int? boxId,
+    String debugTag = '',
   }) async {
     final body = <String, dynamic>{
       'ClientCode': clientCode,
@@ -503,6 +600,8 @@ class ApiService {
     } else {
       body['BranchAddress'] = branchAddress;
     }
+    _logStockTaking(debugTag, 'POST $baseUrl$path');
+    _logStockTaking(debugTag, 'payload: ${jsonEncode(body)}');
     try {
       final response = await _dio.post(
         path,
@@ -514,6 +613,8 @@ class ApiService {
         ),
       );
       final data = response.data;
+      _logStockTaking(debugTag, 'status: ${response.statusCode}');
+      _logStockTaking(debugTag, 'response: ${_encodeDebug(data)}');
       if (data is Map && data['Success'] == false) {
         final message = data['Message']?.toString().trim();
         throw Exception(
@@ -525,12 +626,129 @@ class ApiService {
       }
       throw Exception(failureMessage);
     } on DioException catch (e) {
+      _logStockTaking(debugTag, 'error: ${e.message}');
+      if (e.response?.data != null) {
+        _logStockTaking(debugTag, 'status: ${e.response?.statusCode}');
+        _logStockTaking(debugTag, 'response: ${_encodeDebug(e.response?.data)}');
+      }
       final server = e.response?.data;
       if (server is Map && server['Message'] != null) {
         final message = server['Message'].toString().trim();
         if (message.isNotEmpty) throw Exception(message);
       }
       throw Exception(_keepOrNoInternet(e, '$failureMessage: ${e.message}'));
+    }
+  }
+
+  void _logStockTaking(String tag, String message) {
+    if (!kDebugMode || tag.isEmpty || message.isEmpty) return;
+    const size = 800;
+    if (message.length <= size) {
+      debugPrint('[$tag] $message');
+      return;
+    }
+    for (var i = 0; i < message.length; i += size) {
+      final end = i + size > message.length ? message.length : i + size;
+      debugPrint('[$tag] ${message.substring(i, end)}');
+    }
+  }
+
+  List<dynamic> _rowsFromItemCodeEnvelope(dynamic data) {
+    final body = _itemCodeEnvelope(data);
+    if (body == null) {
+      if (data is List) return data;
+      return const [];
+    }
+    final items = body['Items'] ?? body['items'];
+    if (items is List && items.isNotEmpty) return items;
+    final sessions = body['Sessions'] ?? body['sessions'];
+    if (sessions is List) {
+      final out = <dynamic>[];
+      for (final session in sessions) {
+        if (session is! Map) continue;
+        final rows = session['Items'] ?? session['items'];
+        if (rows is List) out.addAll(rows);
+      }
+      if (out.isNotEmpty) return out;
+    }
+    final codes = body['ItemCodes'] ?? body['itemCodes'];
+    if (codes is List && codes.isNotEmpty) {
+      final rfids = body['RFIDCodes'] ?? body['RfidCodes'] ?? body['rfidCodes'];
+      return [
+        for (var i = 0; i < codes.length; i++)
+          {
+            'ItemCode': codes[i],
+            'RFIDCode': rfids is List && i < rfids.length ? rfids[i] : '',
+          },
+      ];
+    }
+    return const [];
+  }
+
+  Map<String, dynamic>? _itemCodeEnvelope(dynamic data) {
+    var body = data;
+    if (body is String) {
+      final trimmed = body.trim();
+      if (trimmed.isEmpty) return null;
+      try {
+        body = jsonDecode(trimmed);
+      } catch (_) {
+        return null;
+      }
+    }
+    if (body is Map<String, dynamic>) return body;
+    if (body is Map) return Map<String, dynamic>.from(body);
+    return null;
+  }
+
+  String _searchSessionFromBody(dynamic data) {
+    final direct = _sessionField(data);
+    if (direct.isNotEmpty) return direct;
+    final body = _itemCodeEnvelope(data);
+    if (body == null) {
+      if (data is List && data.isNotEmpty) return _sessionField(data.first);
+      return '';
+    }
+    final top = _sessionField(body);
+    if (top.isNotEmpty) return top;
+    const keys = ['Items', 'items', 'Sessions', 'sessions', 'ItemCodes', 'itemCodes'];
+    for (final key in keys) {
+      final value = body[key];
+      if (value is Map) {
+        final nested = _searchSessionFromBody(value);
+        if (nested.isNotEmpty) return nested;
+      }
+      if (value is List) {
+        for (final row in value) {
+          final nested = _searchSessionFromBody(row);
+          if (nested.isNotEmpty) return nested;
+        }
+      }
+    }
+    return '';
+  }
+
+  String _sessionField(dynamic value) {
+    if (value is! Map) return '';
+    const keys = [
+      'searchSessionId',
+      'SearchSessionId',
+      'sessionId',
+      'SessionId',
+    ];
+    for (final key in keys) {
+      final text = value[key]?.toString().trim() ?? '';
+      if (text.isNotEmpty && text.toLowerCase() != 'null') return text;
+    }
+    return '';
+  }
+
+  String _encodeDebug(Object? value) {
+    if (value == null) return 'null';
+    try {
+      return jsonEncode(value);
+    } catch (_) {
+      return value.toString();
     }
   }
 

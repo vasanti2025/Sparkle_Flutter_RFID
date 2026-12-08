@@ -123,6 +123,7 @@ class AppStrings {
   String get restoreComplete => _t('restoreComplete');
   String get backupFailed => _t('backupFailed');
   String get savedTo => _t('savedTo');
+  String get saved => _t('saved');
   String get selectedBranchIds => _t('selectedBranchIds');
   String get enterEmailAddress => _t('enterEmailAddress');
   String get clearBtn => _t('clearBtn');
@@ -305,6 +306,8 @@ class AppStrings {
   String get scanHere => _t('scanHere');
   String get loadingEllipsis => _t('loadingEllipsis');
   String get searchUnmatched => _t('searchUnmatched');
+  String get uploadedList => _t('uploadedList');
+  String get loadList => _t('loadList');
   String get searchAllItems => _t('searchAllItems');
   String get searchType => _t('searchType');
   String get labelStock => _t('labelStock');
@@ -1192,6 +1195,8 @@ class AppStrings {
       'scanHere': 'scan here',
       'loadingEllipsis': 'Loading...',
       'searchUnmatched': 'Search (Unmatched)',
+      'uploadedList': 'Uploaded list',
+      'loadList': 'Upload',
       'searchAllItems': 'Search (All Items)',
       'searchType': 'Search Type',
       'labelStock': 'LabelStock',

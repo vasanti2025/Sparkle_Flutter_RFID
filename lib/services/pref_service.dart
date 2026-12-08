@@ -315,6 +315,35 @@ class PrefService {
         isWholesaleClientCode(getClient()?.clientCode);
   }
 
+  /// Kama Jeweller. Uploaded list is shown for this login.
+  static const String kamaClientCode = 'LS000641';
+
+  /// Uploaded list also stays on for Mayur.
+  static const Set<String> uploadedListClientCodes = {
+    kamaClientCode,
+    'LS000582',
+  };
+
+  static bool isKamaClientCode(String? value) {
+    return (value ?? '').trim().toUpperCase() == kamaClientCode;
+  }
+
+  static bool isUploadedListClientCode(String? value) {
+    final code = (value ?? '').trim().toUpperCase();
+    return code.isNotEmpty && uploadedListClientCodes.contains(code);
+  }
+
+  bool _matchesLogin(bool Function(String?) test) {
+    final emp = getEmployee();
+    return test(emp?.clientCode) ||
+        test(emp?.clients?.clientCode) ||
+        test(getClient()?.clientCode);
+  }
+
+  bool isKamaLoginUser() => _matchesLogin(isKamaClientCode);
+
+  bool isUploadedListLoginUser() => _matchesLogin(isUploadedListClientCode);
+
   Future<void> setLoggedIn(bool loggedIn) async => _store.setBool(_keyLoggedIn, loggedIn);
   bool isLoggedIn() => _store.getBool(_keyLoggedIn) ?? false;
 

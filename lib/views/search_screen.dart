@@ -13,6 +13,7 @@ import '../services/rfid_service.dart';
 import '../viewmodels/dashboard_view_model.dart';
 import '../utils/app_dropdown.dart';
 import '../utils/scan_key.dart';
+import '../utils/user_facing_error.dart';
 import 'widgets/scan_bottom_bar.dart';
 import 'widgets/scan_display_list_menu.dart';
 
@@ -205,7 +206,11 @@ class _SearchScreenState extends State<SearchScreen> {
   bool _isHandingOff = false;
   int _selectedPower = 30;
 
-  String _listKey = 'normal'; // 'unmatchedItems' or 'normal'
+  String _listKey = 'normal'; // 'unmatchedItems', 'uploadedList', or 'normal'
+  final Set<String> _uploadedSelected = {};
+  final Map<String, String> _uploadedSessionByKey = {};
+  String _uploadedEnvelopeSession = '';
+  bool _uploadedBusy = false;
   String _selectedSearchType = 'LabelStock'; // 'LabelStock', 'Order', 'Box'
   String _searchQuery = '';
 
@@ -1264,6 +1269,10 @@ class _SearchScreenState extends State<SearchScreen> {
     _searchQuery = val;
     _displayIndexValid = false;
     _statusOrderDirty = true;
+    if (_listKey == 'uploadedList') {
+      if (mounted) setState(() {});
+      return;
+    }
     if (_debounceTimer?.isActive ?? false) _debounceTimer!.cancel();
 
     if (_listKey == 'normal') {
@@ -1721,6 +1730,184 @@ class _SearchScreenState extends State<SearchScreen> {
     _nearbyTick.value++;
   }
 
+  String _loggedInClientCode() {
+    final pref = context.read<PrefService>();
+    final emp = context.read<DashboardViewModel>().employee ?? pref.getEmployee();
+    String pick(String? value) {
+      final code = (value ?? '').trim();
+      if (PrefService.isUploadedListClientCode(code)) return code;
+      return '';
+    }
+
+    final fromEmployee = pick(emp?.clientCode);
+    if (fromEmployee.isNotEmpty) return fromEmployee;
+    final fromClients = pick(emp?.clients?.clientCode);
+    if (fromClients.isNotEmpty) return fromClients;
+    final fromClient = pick(pref.getClient()?.clientCode);
+    if (fromClient.isNotEmpty) return fromClient;
+    return (emp?.clientCode ?? emp?.clients?.clientCode ?? pref.getClient()?.clientCode ?? '').trim();
+  }
+
+  String _uploadedKey(SearchItem item) {
+    final code = item.itemCode.trim();
+    if (code.isNotEmpty) return code;
+    return item.rfid.trim();
+  }
+
+  List<SearchItem> _uploadedVisibleItems() {
+    final query = _searchQuery.trim().toLowerCase();
+    if (query.isEmpty) return _searchItems;
+    return [
+      for (final item in _searchItems)
+        if (item.itemCode.toLowerCase().contains(query) ||
+            item.rfid.toLowerCase().contains(query) ||
+            item.tid.toLowerCase().contains(query) ||
+            item.productName.toLowerCase().contains(query))
+          item,
+    ];
+  }
+
+  Future<void> _loadUploadedItemCodes() async {
+    if (_uploadedBusy) return;
+    final clientCode = _loggedInClientCode();
+    if (clientCode.isEmpty) {
+      _showToast(context.sRead.errorSessionExpired);
+      return;
+    }
+    setState(() => _isLoading = true);
+    try {
+      final result = await context.read<ApiService>().getClientItemCodes(
+            clientCode: clientCode,
+            searchQuery: _searchQuery.trim(),
+          );
+      if (!mounted) return;
+      _uploadedEnvelopeSession = result.searchSessionId;
+      _uploadedSessionByKey.clear();
+      final items = <SearchItem>[];
+      for (final row in result.items) {
+        items.add(_uploadedItemFromRow(row));
+      }
+      _searchItems = items;
+      _uploadedSelected.clear();
+      await _rebuildTagIndexChunked();
+      if (!mounted) return;
+      if (_tagIndexMap.isNotEmpty) {
+        await _rfidService.setSearchTags(_tagIndexMap.keys.toList(growable: false));
+      }
+      if (!mounted) return;
+      setState(() {
+        _isLoading = false;
+        _filteredCount = _searchItems.length;
+        _displayIndexValid = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isLoading = false);
+      _showToast(UserFacingError.of(e));
+    }
+  }
+
+  SearchItem _uploadedItemFromRow(dynamic row) {
+    if (row is! Map) {
+      final code = row?.toString().trim() ?? '';
+      return SearchItem(epc: '', itemCode: code, productName: '', rfid: '');
+    }
+    String field(List<String> keys) {
+      for (final key in keys) {
+        final text = row[key]?.toString().trim() ?? '';
+        if (text.isNotEmpty && text.toLowerCase() != 'null') return text;
+      }
+      return '';
+    }
+
+    final itemCode = field(['ItemCode', 'itemCode']);
+    final rfid = field(['RFIDCode', 'RfidCode', 'rfidCode', 'RFID']);
+    final tid = field(['TIDNumber', 'TidNumber', 'tid']);
+    final title = field(['ProductTitle', 'productTitle', 'ProductName', 'productName']);
+    final session = field(['SearchSessionId', 'searchSessionId', 'SessionId', 'sessionId']);
+    final key = itemCode.isNotEmpty ? itemCode : rfid;
+    if (key.isNotEmpty && session.isNotEmpty) {
+      _uploadedSessionByKey[key] = session;
+    } else if (key.isNotEmpty && _uploadedEnvelopeSession.isNotEmpty) {
+      _uploadedSessionByKey[key] = _uploadedEnvelopeSession;
+    }
+    return SearchItem(
+      epc: rfid,
+      itemCode: itemCode,
+      productName: title,
+      rfid: rfid,
+      tid: tid,
+    );
+  }
+
+  void _clearUploadedList() {
+    setState(() {
+      _searchItems.clear();
+      _uploadedSelected.clear();
+      _uploadedSessionByKey.clear();
+      _uploadedEnvelopeSession = '';
+      _tagIndexMap.clear();
+      _filteredCount = 0;
+    });
+  }
+
+  void _toggleUploadedCode(String code) {
+    if (code.isEmpty || _uploadedBusy) return;
+    setState(() {
+      if (!_uploadedSelected.add(code)) _uploadedSelected.remove(code);
+    });
+  }
+
+  void _toggleUploadedSelectAll(List<SearchItem> visible) {
+    if (_uploadedBusy) return;
+    final keys = visible.map(_uploadedKey).where((key) => key.isNotEmpty).toSet();
+    final allOn = keys.isNotEmpty && keys.every(_uploadedSelected.contains);
+    setState(() {
+      if (allOn) {
+        _uploadedSelected.removeAll(keys);
+      } else {
+        _uploadedSelected.addAll(keys);
+      }
+    });
+  }
+
+  Future<void> _saveUploadedRemoval() async {
+    if (_uploadedBusy || _uploadedSelected.isEmpty) return;
+    final clientCode = _loggedInClientCode();
+    if (clientCode.isEmpty) {
+      _showToast(context.sRead.errorSessionExpired);
+      return;
+    }
+    final groups = <String, List<String>>{};
+    for (final code in _uploadedSelected) {
+      final session = _uploadedSessionByKey[code] ?? _uploadedEnvelopeSession;
+      groups.putIfAbsent(session, () => []).add(code);
+    }
+    setState(() => _uploadedBusy = true);
+    try {
+      final api = context.read<ApiService>();
+      for (final entry in groups.entries) {
+        await api.removeLabelStockItems(
+          clientCode: clientCode,
+          searchSessionId: entry.key,
+          itemCodes: entry.value,
+        );
+      }
+      if (!mounted) return;
+      setState(() {
+        _searchItems.removeWhere((item) => _uploadedSelected.contains(_uploadedKey(item)));
+        _uploadedSelected.clear();
+        _uploadedBusy = false;
+        _filteredCount = _searchItems.length;
+      });
+      _showToast(context.sRead.saved);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _uploadedBusy = false);
+      _showToast(UserFacingError.of(e));
+    }
+  }
+
   void _showToast(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -1735,25 +1922,35 @@ class _SearchScreenState extends State<SearchScreen> {
   Widget build(BuildContext context) {
     final s = context.s;
     final isUnmatchedList = _listKey == 'unmatchedItems';
+    final isUploadedList = _listKey == 'uploadedList';
+    final uploadedVisible = isUploadedList ? _uploadedVisibleItems() : const <SearchItem>[];
+    final uploadedKeys = [
+      for (final item in uploadedVisible)
+        if (_uploadedKey(item).isNotEmpty) _uploadedKey(item),
+    ];
+    final uploadedAllSelected = uploadedKeys.isNotEmpty &&
+        uploadedKeys.every(_uploadedSelected.contains);
     final largeUnmatched = _isLargeUnmatched;
     final query = _searchQuery.trim();
     if (!largeUnmatched || query.isNotEmpty) {
       if (!_displayIndexValid) _rebuildDisplayIndices();
     }
     final statusFiltered = isUnmatchedList && _countFilter != _SearchCountFilter.all;
-    final catalogCount = statusFiltered
-        ? _statusListCount()
-        : isUnmatchedList
-            ? _unmatchedOpenCount()
-            : _filteredCount;
+    final catalogCount = isUploadedList
+        ? uploadedVisible.length
+        : statusFiltered
+            ? _statusListCount()
+            : isUnmatchedList
+                ? _unmatchedOpenCount()
+                : _filteredCount;
 
     final catalog = UnmatchedSearchCatalog.instance;
 
     return PopScope(
-      canPop: !(isUnmatchedList && _showMenu),
+      canPop: !((isUnmatchedList || isUploadedList) && _showMenu),
       onPopInvokedWithResult: (didPop, result) {
         if (didPop) return;
-        if (isUnmatchedList && _showMenu) {
+        if ((isUnmatchedList || isUploadedList) && _showMenu) {
           setState(() => _showMenu = false);
         }
       },
@@ -1775,7 +1972,7 @@ class _SearchScreenState extends State<SearchScreen> {
             leading: IconButton(
               icon: const Icon(Icons.arrow_back, color: Colors.white),
               onPressed: () {
-                if (isUnmatchedList && _showMenu) {
+                if ((isUnmatchedList || isUploadedList) && _showMenu) {
                   setState(() => _showMenu = false);
                   return;
                 }
@@ -1783,7 +1980,11 @@ class _SearchScreenState extends State<SearchScreen> {
               },
             ),
             title: Text(
-              isUnmatchedList ? s.searchUnmatched : s.searchAllItems,
+              isUploadedList
+                  ? s.uploadedList
+                  : isUnmatchedList
+                      ? s.searchUnmatched
+                      : s.searchAllItems,
               style: AppFonts.poppins(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 18),
             ),
             actions: [
@@ -1832,7 +2033,7 @@ class _SearchScreenState extends State<SearchScreen> {
           Column(
         children: [
           // Dropdown for search type (Normal mode only)
-          if (!isUnmatchedList)
+          if (!isUnmatchedList && !isUploadedList)
             Padding(
               padding: const EdgeInsets.only(left: 12.0, right: 12.0, top: 12.0, bottom: 4.0),
               child: DropdownButtonFormField<String>(
@@ -1869,14 +2070,14 @@ class _SearchScreenState extends State<SearchScreen> {
             padding: EdgeInsets.only(
               left: 12.0,
               right: 12.0,
-              top: isUnmatchedList ? 12.0 : 4.0,
+              top: isUnmatchedList || isUploadedList ? 12.0 : 4.0,
               bottom: 8.0,
             ),
             child: TextField(
               controller: _searchController,
               enabled: !_isScanning,
               decoration: InputDecoration(
-                labelText: isUnmatchedList
+                labelText: isUnmatchedList || isUploadedList
                     ? s.enterRfidItemcode
                     : (_selectedSearchType == 'Order'
                         ? s.enterRfidCustomOrderId
@@ -1901,7 +2102,19 @@ class _SearchScreenState extends State<SearchScreen> {
             padding: const EdgeInsets.symmetric(vertical: 6.0, horizontal: 8.0),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: _selectedSearchType == 'Order' && !isUnmatchedList
+              children: isUploadedList
+                  ? [
+                      _uploadedCheckBox(
+                        checked: uploadedAllSelected,
+                        onTap: () => _toggleUploadedSelectAll(uploadedVisible),
+                      ),
+                      _buildHeaderCell(s.headerSno, 1),
+                      _buildHeaderCell(s.lblRfid, 2),
+                      _buildHeaderCell(s.itemcode, 2),
+                      _buildHeaderCell(s.progress, 3),
+                      _buildHeaderCell(s.percent, 1),
+                    ]
+                  : _selectedSearchType == 'Order' && !isUnmatchedList
                   ? [
                       _buildHeaderCell(s.headerSno, 1),
                       _buildHeaderCell(s.lblRfid, 2),
@@ -1922,7 +2135,11 @@ class _SearchScreenState extends State<SearchScreen> {
           Expanded(
             child: _isLoading
                 ? const Center(child: CircularProgressIndicator())
-                : (isUnmatchedList ? _searchItems.isEmpty : catalogCount == 0)
+                : (isUploadedList
+                    ? uploadedVisible.isEmpty
+                    : isUnmatchedList
+                        ? _searchItems.isEmpty
+                        : catalogCount == 0)
                     ? Center(
                         child: Text(
                           isUnmatchedList && _searchItems.isEmpty
@@ -1951,6 +2168,12 @@ class _SearchScreenState extends State<SearchScreen> {
                         addAutomaticKeepAlives: false,
                         addRepaintBoundaries: isUnmatchedList,
                         itemBuilder: (context, index) {
+                          if (isUploadedList) {
+                            if (index >= uploadedVisible.length) {
+                              return const SizedBox(height: 34);
+                            }
+                            return _buildSearchRow(uploadedVisible[index], index);
+                          }
                           if (isUnmatchedList && !statusFiltered) {
                             final pinned = _nearbyPinnedCount();
                             if (index < pinned) {
@@ -1975,9 +2198,26 @@ class _SearchScreenState extends State<SearchScreen> {
           ),
 
           // Bottom Navigation Bar
-          if (isUnmatchedList)
+          if (isUnmatchedList || isUploadedList)
             ScanBottomBarInventory(
+              actionLabel: isUploadedList ? s.loadList : null,
+              actionIcon: isUploadedList ? Icons.cloud_upload_outlined : null,
+              emailLabel: !isUploadedList
+                  ? null
+                  : _uploadedSelected.isEmpty
+                      ? s.clearBtn
+                      : s.save,
+              emailIcon: !isUploadedList
+                  ? null
+                  : _uploadedSelected.isEmpty
+                      ? Icons.clear_all
+                      : Icons.save,
+              emailEnabled: !isUploadedList || !_uploadedBusy,
               onSave: () {
+                if (isUploadedList) {
+                  unawaited(_loadUploadedItemCodes());
+                  return;
+                }
                 unawaited(_handOffToScanDisplay(catalog.onSave, forSave: true));
               },
               onList: () {
@@ -1985,7 +2225,15 @@ class _SearchScreenState extends State<SearchScreen> {
               },
               onScan: _toggleScanning,
               onEmail: () {
-                catalog.onEmail?.call(context);
+                if (!isUploadedList) {
+                  catalog.onEmail?.call(context);
+                  return;
+                }
+                if (_uploadedSelected.isEmpty) {
+                  _clearUploadedList();
+                } else {
+                  unawaited(_saveUploadedRemoval());
+                }
               },
               onReset: _resetSearch,
               isScanning: _isScanning,
@@ -2006,11 +2254,22 @@ class _SearchScreenState extends State<SearchScreen> {
             ),
         ],
       ),
-          if (isUnmatchedList && _showMenu)
+          if ((isUnmatchedList || isUploadedList) && _showMenu)
             ScanDisplayListMenuOverlay(
               matchedCount: catalog.matchedCountOf?.call() ?? 0,
               unmatchedCount: catalog.unmatchedCountOf?.call() ?? 0,
               unlabelledCount: catalog.unlabelledCountOf?.call() ?? 0,
+              showUploadedList: context.read<PrefService>().isUploadedListLoginUser(),
+              onUploadedList: () {
+                setState(() => _showMenu = false);
+                if (!isUploadedList) {
+                  Navigator.pushNamed(
+                    context,
+                    '/search',
+                    arguments: {'listKey': 'uploadedList'},
+                  );
+                }
+              },
               onDismiss: () => setState(() => _showMenu = false),
               onMatched: () {
                 unawaited(_handOffToScanDisplay(() {
@@ -2045,14 +2304,48 @@ class _SearchScreenState extends State<SearchScreen> {
     );
   }
 
+  Widget _uploadedCheckBox({
+    required bool checked,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Icon(
+        checked ? Icons.check_box : Icons.check_box_outline_blank,
+        size: 18,
+        color: Colors.white,
+      ),
+    );
+  }
+
   Widget _buildSearchRow(SearchItem item, int index) {
-    return Container(
+    final uploaded = _listKey == 'uploadedList';
+    final code = _uploadedKey(item);
+    final row = Container(
       padding: const EdgeInsets.symmetric(vertical: 6.0, horizontal: 8.0),
       decoration: BoxDecoration(
         border: Border(bottom: BorderSide(color: Colors.grey[200]!)),
       ),
       child: Row(
-        children: _selectedSearchType == 'Order' && _listKey != 'unmatchedItems'
+        children: uploaded
+            ? [
+                GestureDetector(
+                  onTap: () => _toggleUploadedCode(code),
+                  child: Icon(
+                    code.isNotEmpty && _uploadedSelected.contains(code)
+                        ? Icons.check_box
+                        : Icons.check_box_outline_blank,
+                    size: 18,
+                    color: const Color(0xFF1A1A1A),
+                  ),
+                ),
+                _buildDataCell('${index + 1}', 1),
+                _buildDataCell(item.rfid, 2),
+                _buildDataCell(item.itemCode, 2),
+                _buildProgressCell(item.proximityPercent, 3, showAutoTick: false),
+                _buildDataCell('${item.proximityPercent}%', 1),
+              ]
+            : _selectedSearchType == 'Order' && _listKey != 'unmatchedItems'
             ? [
                 _buildDataCell('${index + 1}', 1),
                 _buildDataCell(item.rfid, 2),
@@ -2077,6 +2370,12 @@ class _SearchScreenState extends State<SearchScreen> {
                 if (_listKey == 'unmatchedItems') _buildManualMatchButton(item),
               ],
       ),
+    );
+    if (!uploaded || code.isEmpty || _uploadedBusy) return row;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => _toggleUploadedCode(code),
+      child: row,
     );
   }
 

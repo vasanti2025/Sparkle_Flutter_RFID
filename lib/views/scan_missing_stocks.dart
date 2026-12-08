@@ -190,6 +190,7 @@ class _ScanMissingStocksScreenState extends State<ScanMissingStocksScreen> {
   String? _error;
   String _branchName = '';
   int _branchId = 0;
+  List<String> _selectedBranches = const [];
   int _counterId = 0;
   String _counterName = '';
   RfidDeviceAssignment? _scanLocation;
@@ -219,7 +220,21 @@ class _ScanMissingStocksScreenState extends State<ScanMissingStocksScreen> {
       _toggleScan();
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) unawaited(_loadMissingStocks());
+      if (!mounted) return;
+      final args = ModalRoute.of(context)?.settings.arguments;
+      if (args is Map) {
+        final raw = args['branches'];
+        if (raw is List) {
+          _selectedBranches = [
+            for (final item in raw)
+              if ('$item'.trim().isNotEmpty) '$item'.trim(),
+          ];
+          if (_selectedBranches.isNotEmpty) {
+            _branchName = _selectedBranches.join(', ');
+          }
+        }
+      }
+      unawaited(_loadMissingStocks());
     });
   }
 
@@ -384,10 +399,76 @@ class _ScanMissingStocksScreenState extends State<ScanMissingStocksScreen> {
     });
   }
 
+  Future<List<dynamic>?> _missingRowsForBranch({
+    required ApiService api,
+    required String clientCode,
+    required String date,
+    required int branchId,
+    required String branchName,
+  }) async {
+    final branchAddress = await api.resolveStockTakingBranchAddress(
+      clientCode: clientCode,
+      branchId: branchId,
+      branchName: branchName,
+    );
+    if (branchAddress.isEmpty) return null;
+    return api.getStockTakingUnmatchedList(
+      clientCode: clientCode,
+      branchAddress: branchAddress,
+      stockTakingDate: date,
+      debugTag: 'MissingStock',
+    );
+  }
+
+  /// One request per branch. The API treats an address array as one joined name.
+  Future<List<dynamic>?> _missingRowsForBranches({
+    required ApiService api,
+    required String clientCode,
+    required String date,
+    required List<String> branchNames,
+  }) async {
+    final addresses = <String>[];
+    final seen = <String>{};
+    for (final name in branchNames) {
+      final address = await api.resolveStockTakingBranchAddress(
+        clientCode: clientCode,
+        branchName: name,
+      );
+      final trimmed = address.trim();
+      if (trimmed.isEmpty) continue;
+      if (seen.add(trimmed.toLowerCase())) addresses.add(trimmed);
+    }
+    if (addresses.isEmpty) return null;
+    final merged = <dynamic>[];
+    Object? lastError;
+    var loaded = 0;
+    for (final address in addresses) {
+      try {
+        final rows = await api.getStockTakingUnmatchedList(
+          clientCode: clientCode,
+          branchAddress: address,
+          stockTakingDate: date,
+          debugTag: 'MissingStock',
+        );
+        loaded++;
+        merged.addAll(rows);
+      } catch (e) {
+        lastError = e;
+      }
+    }
+    if (loaded == 0 && lastError != null) throw lastError;
+    return merged;
+  }
+
   Future<void> _loadMissingStocks({bool skipBranchPrompt = false}) async {
     final req = ++_loadReq;
-    _applySavedBranch();
-    final needBranch = _branchId <= 0 && _branchName.isEmpty;
+    final selected = List<String>.from(_selectedBranches);
+    if (selected.isNotEmpty) {
+      _branchName = selected.join(', ');
+    } else {
+      _applySavedBranch();
+    }
+    final needBranch = selected.isEmpty && _branchId <= 0 && _branchName.isEmpty;
     if (needBranch) {
       setState(() {
         _loading = true;
@@ -417,8 +498,9 @@ class _ScanMissingStocksScreenState extends State<ScanMissingStocksScreen> {
     }
 
     final date = DateFormat('yyyy-MM-dd').format(_stockDate);
-    final cacheKey =
-        '$clientCode|$_branchId|${_branchName.trim().toLowerCase()}|$date';
+    final cacheKey = selected.isEmpty
+        ? '$clientCode|$_branchId|${_branchName.trim().toLowerCase()}|$date'
+        : '$clientCode|${selected.map((name) => name.toLowerCase()).join(',')}|$date';
     _cacheKey = cacheKey;
     final alreadyMatched = await _readMatchedKeys(cacheKey);
     if (!mounted || req != _loadReq) return;
@@ -442,12 +524,21 @@ class _ScanMissingStocksScreenState extends State<ScanMissingStocksScreen> {
 
     try {
       final api = context.read<ApiService>();
-      final branchAddress = await api.resolveStockTakingBranchAddress(
-        clientCode: clientCode,
-        branchId: _branchId,
-        branchName: _branchName,
-      );
-      if (branchAddress.isEmpty) {
+      final raw = selected.isEmpty
+          ? await _missingRowsForBranch(
+              api: api,
+              clientCode: clientCode,
+              date: date,
+              branchId: _branchId,
+              branchName: _branchName,
+            )
+          : await _missingRowsForBranches(
+              api: api,
+              clientCode: clientCode,
+              date: date,
+              branchNames: selected,
+            );
+      if (raw == null) {
         if (!mounted || req != _loadReq) return;
         if (_rows.isNotEmpty) {
           _clearMissingSpinner(req);
@@ -461,11 +552,6 @@ class _ScanMissingStocksScreenState extends State<ScanMissingStocksScreen> {
         await _alertAssignBranchFromSettings();
         return;
       }
-      final raw = await api.getStockTakingUnmatchedList(
-        clientCode: clientCode,
-        branchAddress: branchAddress,
-        stockTakingDate: date,
-      );
       if (!mounted || req != _loadReq) return;
       if (_scanning) {
         _clearMissingSpinner(req);
