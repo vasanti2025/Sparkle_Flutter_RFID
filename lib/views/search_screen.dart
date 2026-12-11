@@ -1068,6 +1068,20 @@ class _SearchScreenState extends State<SearchScreen> {
 
       _lastRssiUpdateMs[index] = now;
       final item = _searchItems[index];
+      if (_listKey == 'uploadedList') {
+        if (proximity < 0) return;
+        final changed = item.applyStableProximity(rssi, proximity, onlyRaise: true);
+        if (item.proximityPercent > 0) item.rangeTicked = true;
+        if (changed || item.rangeTicked) {
+          _dirtyIndices.add(index);
+          if (!item.positionLocked) {
+            _rssiOrderDirty = true;
+            _lastSearchUiUpdateUs = 0;
+          }
+          _scheduleSearchUiUpdate();
+        }
+        return;
+      }
       if (_listKey == 'unmatchedItems') {
         _applyUnmatchedTag(index, item, epc, proximity, rssi, now);
         return;
@@ -2342,7 +2356,12 @@ class _SearchScreenState extends State<SearchScreen> {
                 _buildDataCell('${index + 1}', 1),
                 _buildDataCell(item.rfid, 2),
                 _buildDataCell(item.itemCode, 2),
-                _buildProgressCell(item.proximityPercent, 3, showAutoTick: false),
+                _buildProgressCell(
+                  item.proximityPercent,
+                  3,
+                  showAutoTick: true,
+                  persistentTick: item.rangeTicked,
+                ),
                 _buildDataCell('${item.proximityPercent}%', 1),
               ]
             : _selectedSearchType == 'Order' && _listKey != 'unmatchedItems'
