@@ -9,6 +9,7 @@ import '../services/pref_service.dart';
 import '../services/rfid_service.dart';
 import '../viewmodels/stock_transfer_view_model.dart';
 import '../utils/app_dropdown.dart';
+import '../utils/scan_key.dart';
 import '../utils/tray_scan_auto_stop.dart';
 import 'widgets/product_form_widgets.dart';
 import 'widgets/scan_bottom_bar.dart';
@@ -38,6 +39,7 @@ class _StockTransferScreenState extends State<StockTransferScreen> {
   final TrayGscanSession _trayGscanSession = TrayGscanSession();
   StockTransferViewModel? _vm;
   int _epoch = 0;
+  int _lastTriggerMs = 0;
 
   /// Sparkle: trim + uppercase + strip spaces before EPC/RFID match.
   static String _norm(String value) =>
@@ -53,6 +55,21 @@ class _StockTransferScreenState extends State<StockTransferScreen> {
     _vm!.resetTransferForm(notify: false);
     _epoch = _vm!.formEpoch;
     _vm!.addListener(_onVmChanged);
+    _tagSub = _rfid.tagsStream.listen(_onTag);
+    _triggerSub = _rfid.triggerStream.listen((_) {
+      if (!mounted) return;
+      final route = ModalRoute.of(context);
+      if (route != null && !route.isCurrent) return;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      if (now - _lastTriggerMs < 300) return;
+      _lastTriggerMs = now;
+      // Hardware trigger = Gscan toggle (same as Sparkle onRfidKeyPressed).
+      if (_rfid.isScanning || _isBulkScanning || _isSingleScan) {
+        unawaited(_stopScanning());
+      } else {
+        unawaited(_startGscan());
+      }
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
       // Refresh power in case Settings changed it while this route was under the stack.
@@ -67,16 +84,6 @@ class _StockTransferScreenState extends State<StockTransferScreen> {
       await _vm!.initialize(forceReload: false);
       if (!mounted) return;
       _syncRfidIndex(_vm!);
-      _tagSub = _rfid.tagsStream.listen(_onTag);
-      _triggerSub = _rfid.triggerStream.listen((_) {
-        if (!mounted) return;
-        // Hardware trigger = Gscan toggle (same as Sparkle onRfidKeyPressed).
-        if (_rfid.isScanning) {
-          unawaited(_stopScanning());
-        } else {
-          unawaited(_startGscan());
-        }
-      });
     });
   }
 
@@ -113,23 +120,37 @@ class _StockTransferScreenState extends State<StockTransferScreen> {
       final itemKey = vm.itemKey(item);
       if (itemKey.isEmpty) continue;
       void map(String raw) {
-        final n = _norm(raw);
-        if (n.isNotEmpty) _rfidToItemKey[n] = itemKey;
+        // Same EPC / TID / 00-padding keys the working Gscan screens use.
+        addScanKeyVariants(raw, (key) {
+          _rfidToItemKey[key] = itemKey;
+        });
       }
 
       map(item.epc);
+      map(item.tid);
       map(item.rfid);
       map(item.itemCode);
     }
   }
 
+  String? _matchKey(String raw) {
+    String? found;
+    addScanKeyVariants(raw, (key) {
+      if (found != null) return;
+      final hit = _rfidToItemKey[key];
+      if (hit != null && hit.isNotEmpty) found = hit;
+    });
+    return found;
+  }
+
   void _onTag(String epc) {
-    // Only auto-check while an RFID session is active (Scan or Gscan).
-    if (!_rfid.isScanning) return;
+    // Only auto-check while Scan or Gscan is running. The first tag can
+    // arrive before the reader method returns isScanning.
+    if (!_isSingleScan && !_isBulkScanning && !_rfid.isScanning) return;
     final vm = context.read<StockTransferViewModel>();
     _syncRfidIndex(vm);
     final normEpc = _norm(epc);
-    final key = _rfidToItemKey[normEpc];
+    final key = _matchKey(normEpc);
     if (_rfid.trayReaderActive && !_isSingleScan) {
       _trayGscanSession.recordSeen(normEpc);
       if (key != null && key.isNotEmpty) {
@@ -175,6 +196,13 @@ class _StockTransferScreenState extends State<StockTransferScreen> {
     }
   }
 
+  /// Search and inventory leave a native tag filter. Transfer must read every tag.
+  Future<void> _clearReaderFilters() async {
+    await _rfid.clearSearchTags();
+    await _rfid.clearMatchEpcs();
+    await _rfid.clearInventoryScope();
+  }
+
   /// Center Scan button — short inventory window @ power 20 (Sparkle).
   Future<void> _startSingleScan() async {
     if (_rfid.isScanning && !_isSingleScan) {
@@ -186,7 +214,14 @@ class _StockTransferScreenState extends State<StockTransferScreen> {
     }
     _isSingleScan = true;
     _isBulkScanning = false;
-    final started = await _rfid.startScanning(power: 20, playStartSound: false);
+    if (mounted) setState(() {});
+    await _clearReaderFilters();
+    // Same inventory start as Scan Display / Gscan. Search mode (inventory
+    // false) starts the tag-LED path and this screen then receives no tags.
+    final started = await _rfid.startInventoryScanning(
+      power: 20,
+      playStartSound: false,
+    );
     if (!mounted) return;
     setState(() {});
     if (!started) {
@@ -209,9 +244,17 @@ class _StockTransferScreenState extends State<StockTransferScreen> {
       return;
     }
     _isSingleScan = false;
+    _isBulkScanning = true;
+    if (mounted) setState(() {});
     await _rfid.stopScanning();
     _trayGscanSession.reset();
-    final started = await _rfid.startScanning(power: _power);
+    await _clearReaderFilters();
+    final started = await _rfid.startInventoryScanning(
+      power: _power,
+    );
+    if (!started && mounted) {
+      setState(() => _isBulkScanning = false);
+    }
     if (mounted) {
       setState(() => _isBulkScanning = started);
     }
