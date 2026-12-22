@@ -806,6 +806,14 @@ class ProductViewModel extends ChangeNotifier {
     }
   }
 
+  Future<void> saveScanStatusResults(List<Map<String, dynamic>> rows) async {
+    try {
+      await _dbService.saveScanStatusLocally(rows);
+    } catch (e) {
+      debugPrint('Error saving scan status: $e');
+    }
+  }
+
   /// Upload stock verification — Sparkle Scan Display path:
   /// stream JSON to a temp file + `AddStockVerificationWithBatchFile` (one call).
   /// This sends the FULL item list (not capped at 2000). Falls back to chunked
@@ -835,22 +843,50 @@ class ProductViewModel extends ChangeNotifier {
 
       // Primary: one file upload with ALL items (matches Sparkle / dashboard totals).
       try {
+        final jsonWatch = Stopwatch()..start();
         final file = await _writeStockVerificationJsonFile(clientCode, items);
+        debugPrint(
+          'SAVEPERF json ${jsonWatch.elapsedMilliseconds}ms '
+          'items=${items.length} bytes=${await file.length()}',
+        );
         try {
-          final ok = await _apiService.uploadStockVerificationFile(
-            clientCode,
-            file.path,
-            deviceCode: deviceCode,
-            counterId: counterId,
-            counterName: counterName,
-            branchId: branchId,
-            branchName: branchName,
-          );
+          final uploadWatch = Stopwatch()..start();
+          var ok = false;
+          try {
+            ok = await _apiService.uploadStockVerificationFile(
+              clientCode,
+              file.path,
+              deviceCode: deviceCode,
+              counterId: counterId,
+              counterName: counterName,
+              branchId: branchId,
+              branchName: branchName,
+            );
+          } catch (_) {
+            ok = false;
+          }
+          if (!ok) {
+            ok = await _apiService.uploadStockVerificationFile(
+              clientCode,
+              file.path,
+              deviceCode: deviceCode,
+              counterId: counterId,
+              counterName: counterName,
+              branchId: branchId,
+              branchName: branchName,
+            );
+          }
           if (ok) {
             debugPrint(
-              'uploadVerification file OK items=${items.length}',
+              'uploadVerification file OK items=${items.length} '
+              'upload=${uploadWatch.elapsedMilliseconds}ms',
             );
             return true;
+          }
+          // Large saves must stay on the file API. The 2k session fallback is
+          // what stretches a 50k save into 2–3 minutes.
+          if (items.length > 2000) {
+            throw Exception('File upload failed');
           }
         } finally {
           try {
@@ -861,6 +897,7 @@ class ProductViewModel extends ChangeNotifier {
         debugPrint(
           'Stock verification file upload failed, falling back to batches: $e',
         );
+        if (items.length > 2000) rethrow;
       }
 
       // Fallback: parallel 2k batches (AddStockVerificationBySession).
@@ -913,24 +950,72 @@ class ProductViewModel extends ChangeNotifier {
         'stock_items_${DateTime.now().millisecondsSinceEpoch}.json',
       ),
     );
+    // Write on this isolate. Copying 50k maps into compute() doubles RAM and
+    // can kill the RFID handheld while Save is running.
     final sink = file.openWrite(encoding: utf8);
     try {
       sink.write('{"ClientCode":');
       sink.write(jsonEncode(clientCode));
       sink.write(',"Items":[');
+      final buf = StringBuffer();
       for (var i = 0; i < items.length; i++) {
-        if (i > 0) sink.write(',');
-        sink.write(jsonEncode(items[i]));
-        if (i > 0 && i % 5000 == 0) {
+        if (i > 0) buf.write(',');
+        _writeVerificationItem(buf, items[i]);
+        if (i > 0 && i % 2000 == 0) {
+          sink.write(buf.toString());
+          buf.clear();
           await sink.flush();
           await Future<void>.delayed(Duration.zero);
         }
       }
+      if (buf.isNotEmpty) sink.write(buf.toString());
       sink.write(']}');
     } finally {
       await sink.close();
     }
     return file;
   }
+}
+
+void _writeVerificationItem(StringBuffer out, Map<String, dynamic> item) {
+  out.write('{"ItemCode":');
+  out.write(jsonEncode('${item['ItemCode'] ?? ''}'));
+  out.write(',"Status":');
+  out.write(jsonEncode('${item['Status'] ?? 'unmatch'}'));
+  out.write(',"GrossWeight":');
+  out.write('${item['GrossWeight'] ?? 0}');
+  out.write(',"NetWeight":');
+  out.write('${item['NetWeight'] ?? 0}');
+  out.write(',"Quantity":');
+  out.write('${item['Quantity'] ?? 1}');
+  out.write(',"CounterName":');
+  out.write(jsonEncode('${item['CounterName'] ?? ''}'));
+  out.write(',"CategoryName":');
+  out.write(jsonEncode('${item['CategoryName'] ?? ''}'));
+  out.write(',"ProductName":');
+  out.write(jsonEncode('${item['ProductName'] ?? ''}'));
+  out.write(',"DesignName":');
+  out.write(jsonEncode('${item['DesignName'] ?? ''}'));
+  out.write(',"PurityName":');
+  out.write(jsonEncode('${item['PurityName'] ?? ''}'));
+  out.write(',"CompanyName":');
+  out.write(jsonEncode('${item['CompanyName'] ?? ''}'));
+  out.write(',"BranchName":');
+  out.write(jsonEncode('${item['BranchName'] ?? ''}'));
+  out.write(',"CounterId":');
+  out.write('${item['CounterId'] ?? 0}');
+  out.write(',"CategoryId":');
+  out.write('${item['CategoryId'] ?? 0}');
+  out.write(',"ProductId":');
+  out.write('${item['ProductId'] ?? 0}');
+  out.write(',"DesignId":');
+  out.write('${item['DesignId'] ?? 0}');
+  out.write(',"PurityId":');
+  out.write('${item['PurityId'] ?? 0}');
+  out.write(',"CompanyId":');
+  out.write('${item['CompanyId'] ?? 0}');
+  out.write(',"BranchId":');
+  out.write('${item['BranchId'] ?? 0}');
+  out.write('}');
 }
 

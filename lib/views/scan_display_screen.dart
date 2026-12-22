@@ -413,6 +413,7 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
     final String? filterValue =
         _isFullStockCatalog ? null : _filterValue;
 
+    try {
     final list = await viewModel.loadScanDisplayItems(
       filterType: filterType,
       filterValue: filterValue,
@@ -454,6 +455,12 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
       _recalculateScopeCounts();
       _refreshDisplayCache(forceListRefresh: true);
     });
+    } catch (e) {
+      debugPrint('Scan Display load failed: $e');
+      if (!mounted) return;
+      setState(() => _isLoadingItems = false);
+      return;
+    }
 
     scheduleMicrotask(() async {
       if (!mounted) return;
@@ -710,7 +717,13 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
         // Copy + sort for display only. Never sort `_scannedItems` in place —
         // RFID match lookup maps are built from those indices.
         final filteredItems = List<ScannedBulkItem>.from(_getFilteredScopeItems());
-        filteredItems.sort(_compareInventoryItems);
+        // Category / Product / Design rows are grouped. Sorting 50k items on
+        // open is what stalls and can kill the RFID handheld.
+        final showItemRows = _currentLevel == 'DesignItems' ||
+            _selectedMenu == 'UNLABELLED' ||
+            _selectedMenu == 'MATCHED' ||
+            _selectedMenu == 'UNMATCHED';
+        if (showItemRows) filteredItems.sort(_compareInventoryItems);
         _cachedFilteredItems = filteredItems;
         _cachedGroupedBuckets = _getGroupedBuckets(filteredItems);
         _cachedDateMatched = const [];
@@ -1491,22 +1504,26 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
         }
       }
 
-      // Single pass: local DB rows + full API payload (no 2000 cap).
-      final finalItems = <BulkItem>[];
+      // Single pass: local status rows + full API payload (no 2000 cap).
+      // Status maps avoid rebuilding every BulkItem through toMap/fromMap.
+      final statusRows = <Map<String, dynamic>>[];
       final uploadItemsPayload = <Map<String, dynamic>>[];
       final seenKeys = <String>{};
       var matchedUpload = 0;
       var unmatchedUpload = 0;
+      final payloadWatch = Stopwatch()..start();
 
       for (var i = 0; i < saveItems.length; i++) {
         final item = saveItems[i];
-        final isMatched = _matchKeysForItem(item)
-            .any((key) => _matchedEpcSet.contains(key));
+        // Statuses were synced once above. Rebuilding match keys for every
+        // row is what made a 50k Save sit on the spinner.
+        final isMatched = item.currentScannedStatus == 'Matched';
 
-        final map = item.originalBulkItem.toMap();
-        map['isScanned'] = isMatched ? 1 : 0;
-        map['scannedStatus'] = isMatched ? 'Matched' : 'Unmatched';
-        finalItems.add(BulkItem.fromMap(map));
+        statusRows.add({
+          'bulkItemId': item.originalBulkItem.bulkItemId,
+          'isScanned': isMatched ? 1 : 0,
+          'scannedStatus': isMatched ? 'Matched' : 'Unmatched',
+        });
 
         final code = item.itemCode.trim();
         if (code.isEmpty) continue;
@@ -1552,15 +1569,18 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
       debugPrint(
         'Scan save upload payload total=${uploadItemsPayload.length} '
         'matched=$matchedUpload unmatched=$unmatchedUpload '
-        'localRows=${finalItems.length}',
+        'localRows=${statusRows.length} '
+        'build=${payloadWatch.elapsedMilliseconds}ms',
       );
 
       // Local SQLite + full-file verification upload in parallel (fast path).
       // A date filter list can contain API rows with no local id. Skip those
       // so a zero id does not stamp every unsaved local row.
       final rowsForLocal = _stockTakingDate == null
-          ? finalItems
-          : finalItems.where((item) => item.bulkItemId > 0).toList();
+          ? statusRows
+          : statusRows
+              .where((row) => ((row['bulkItemId'] as int?) ?? 0) > 0)
+              .toList();
       final uploadFuture = viewModel.uploadVerification(
         clientCode: employee.clientCode!,
         items: uploadItemsPayload,
@@ -1575,7 +1595,7 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
         deviceCode: deviceCode,
       );
       if (rowsForLocal.isNotEmpty) {
-        unawaited(viewModel.saveScanResults(rowsForLocal));
+        unawaited(viewModel.saveScanStatusResults(rowsForLocal));
       }
       final success = await uploadFuture;
 
@@ -2087,6 +2107,7 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
                 ),
                 _buildInfoRow(s.lblGrossWt, item.grossWeight),
                 _buildInfoRow(s.lblNetWt, item.netWeight),
+                if (item.mrp > 0) _buildInfoRow(s.mrp, item.mrp.toString()),
                 _buildInfoRow(s.fieldCategory, item.category),
                 _buildInfoRow(s.fieldDesign, item.design),
                 _buildInfoRow(s.fieldPurity, item.purity),
@@ -4390,8 +4411,12 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
             Expanded(
               flex: 17,
               child: Text(
-                grossWt.toStringAsFixed(3),
+                item.originalBulkItem.mrp > 0
+                    ? '${grossWt.toStringAsFixed(3)}\nMRP ${item.originalBulkItem.mrp}'
+                    : grossWt.toStringAsFixed(3),
                 style: AppFonts.poppins(fontSize: 10.5, color: Colors.grey[700]),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
               ),
             ),
             Expanded(

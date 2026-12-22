@@ -31,6 +31,7 @@ class ApiService {
 
   String get baseUrl => _prefService.getEffectiveApiBaseUrl();
   final Map<String, List<Map<String, dynamic>>> _branchMasterCache = {};
+  final Map<String, Future<List<Map<String, dynamic>>>> _branchMasterInflight = {};
 
   ApiService(this._prefService) : _dio = Dio() {
     _dio.options.connectTimeout = const Duration(seconds: 60);
@@ -322,9 +323,12 @@ class ApiService {
     try {
       final formMap = <String, dynamic>{
         'ClientCode': clientCode,
+        // Sparkle sends this part as application/json. octet-stream makes the
+        // file API fail, and the 2k batch fallback then takes minutes.
         'jsonFile': await MultipartFile.fromFile(
           filePath,
-          filename: filePath.split(RegExp(r'[/\\]')).last,
+          filename: 'stock_items.json',
+          contentType: DioMediaType('application', 'json'),
         ),
       };
       final code = deviceCode?.trim() ?? '';
@@ -344,18 +348,45 @@ class ApiService {
         '========== AddStockVerificationWithBatchFile ========== '
         'client=$clientCode file=$filePath',
       );
+      final sendWatch = Stopwatch()..start();
+      var loggedSendDone = false;
       final response = await _dio.post(
         'api/ProductMaster/AddStockVerificationWithBatchFile',
         data: FormData.fromMap(formMap),
         options: Options(
           sendTimeout: const Duration(minutes: 30),
           receiveTimeout: const Duration(minutes: 30),
+          extra: const {'skip_api_log_body': true},
         ),
+        onSendProgress: (sent, total) {
+          if (!loggedSendDone && total > 0 && sent >= total) {
+            loggedSendDone = true;
+            debugPrint(
+              'SAVEPERF bytes sent ${sendWatch.elapsedMilliseconds}ms '
+              'bytes=$sent',
+            );
+          }
+        },
+      );
+      debugPrint(
+        'SAVEPERF response ${sendWatch.elapsedMilliseconds}ms '
+        'status=${response.statusCode}',
       );
       debugPrint(
         'AddStockVerificationWithBatchFile status=${response.statusCode}',
       );
-      return response.statusCode == 200 || response.statusCode == 201;
+      if (response.statusCode != 200 && response.statusCode != 201) {
+        return false;
+      }
+      final data = response.data;
+      if (data is Map) {
+        final success = data['Success'] ?? data['success'];
+        if (success == false || success == 'false') {
+          final message = (data['Message'] ?? data['message'] ?? '').toString().trim();
+          throw Exception(message.isNotEmpty ? message : 'File upload failed');
+        }
+      }
+      return true;
     } on DioException catch (e) {
       final errMsg = e.response?.data?.toString() ?? e.message ?? 'Unknown error';
       throw Exception(_keepOrNoInternet(e, 'File upload failed: $errMsg'));
@@ -408,17 +439,25 @@ class ApiService {
     if (code.isEmpty) return const [];
     final cached = _branchMasterCache[code];
     if (cached != null) return cached;
-    try {
-      final raw = await getAllBranches(code);
-      final rows = <Map<String, dynamic>>[
-        for (final row in raw)
-          if (row is Map) Map<String, dynamic>.from(row),
-      ];
-      if (rows.isNotEmpty) _branchMasterCache[code] = rows;
-      return rows;
-    } catch (_) {
-      return const [];
-    }
+    final pending = _branchMasterInflight[code];
+    if (pending != null) return pending;
+    final future = () async {
+      try {
+        final raw = await getAllBranches(code);
+        final rows = <Map<String, dynamic>>[
+          for (final row in raw)
+            if (row is Map) Map<String, dynamic>.from(row),
+        ];
+        if (rows.isNotEmpty) _branchMasterCache[code] = rows;
+        return rows;
+      } catch (_) {
+        return const <Map<String, dynamic>>[];
+      } finally {
+        _branchMasterInflight.remove(code);
+      }
+    }();
+    _branchMasterInflight[code] = future;
+    return future;
   }
 
   /// Stock-taking rows already matched on [stockTakingDate].
@@ -614,7 +653,7 @@ class ApiService {
       );
       final data = response.data;
       _logStockTaking(debugTag, 'status: ${response.statusCode}');
-      _logStockTaking(debugTag, 'response: ${_encodeDebug(data)}');
+      _logStockTaking(debugTag, 'rows: ${_stockTakingRowCount(data)}');
       if (data is Map && data['Success'] == false) {
         final message = data['Message']?.toString().trim();
         throw Exception(
@@ -629,7 +668,10 @@ class ApiService {
       _logStockTaking(debugTag, 'error: ${e.message}');
       if (e.response?.data != null) {
         _logStockTaking(debugTag, 'status: ${e.response?.statusCode}');
-        _logStockTaking(debugTag, 'response: ${_encodeDebug(e.response?.data)}');
+        _logStockTaking(
+          debugTag,
+          'rows: ${_stockTakingRowCount(e.response?.data)}',
+        );
       }
       final server = e.response?.data;
       if (server is Map && server['Message'] != null) {
@@ -642,15 +684,35 @@ class ApiService {
 
   void _logStockTaking(String tag, String message) {
     if (!kDebugMode || tag.isEmpty || message.isEmpty) return;
-    const size = 800;
-    if (message.length <= size) {
+    // Never print the full stock-taking body. Encoding and splitting a 50k
+    // list holds the UI isolate for minutes and stalls Save on the handheld.
+    if (message.length <= 800) {
       debugPrint('[$tag] $message');
       return;
     }
-    for (var i = 0; i < message.length; i += size) {
-      final end = i + size > message.length ? message.length : i + size;
-      debugPrint('[$tag] ${message.substring(i, end)}');
+    debugPrint('[$tag] ${message.substring(0, 800)}... [${message.length} chars]');
+  }
+
+  int _stockTakingRowCount(Object? data) {
+    if (data is List) return data.length;
+    if (data is Map) {
+      for (final key in const [
+        'UnmatchedList',
+        'unmatchedList',
+        'MatchedList',
+        'matchedList',
+        'Items',
+        'items',
+        'Data',
+        'data',
+        'Result',
+        'result',
+      ]) {
+        final value = data[key];
+        if (value is List) return value.length;
+      }
     }
+    return 0;
   }
 
   List<dynamic> _rowsFromItemCodeEnvelope(dynamic data) {
@@ -741,15 +803,6 @@ class ApiService {
       if (text.isNotEmpty && text.toLowerCase() != 'null') return text;
     }
     return '';
-  }
-
-  String _encodeDebug(Object? value) {
-    if (value == null) return 'null';
-    try {
-      return jsonEncode(value);
-    } catch (_) {
-      return value.toString();
-    }
   }
 
   List<dynamic> _unwrapStockTakingBody(dynamic data) {

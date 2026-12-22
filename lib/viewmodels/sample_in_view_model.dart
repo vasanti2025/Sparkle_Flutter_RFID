@@ -363,6 +363,13 @@ class SampleInViewModel extends ChangeNotifier with LiveScanGate {
       final loaded = await _dbService.findBulkItemsByItemCodes(codes);
       if (_selectedChallan?.id != challanId) return;
       _issueBulkItems = loaded;
+      for (final issue in issueItems) {
+        final code = normSampleCode(issue['ItemCode']?.toString());
+        final bulk = loaded[code];
+        if (bulk != null && bulk.mrp > 0) {
+          issue['MRP'] = bulk.mrp.toString();
+        }
+      }
     } catch (e) {
       debugPrint('SampleIn loadIssueBulkItems: $e');
       if (_selectedChallan?.id != challanId) return;
@@ -506,6 +513,7 @@ class SampleInViewModel extends ChangeNotifier with LiveScanGate {
     map['Pieces'] = updated.pieces;
     map['Description'] = updated.description;
     map['FineWastageWt'] = updated.fineWastageWt;
+    map['MRP'] = updated.mrp;
     map['StoneAmount'] = updated.stoneAmt.isNotEmpty ? updated.stoneAmt : updated.stoneAmount;
     map['DiamondAmount'] = updated.diamondAmt.isNotEmpty ? updated.diamondAmt : updated.totalDiamondAmount;
     map['MetalAmount'] = updated.metalAmount;

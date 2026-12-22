@@ -623,6 +623,7 @@ class _StockTransferScreenState extends State<StockTransferScreen> {
                               Expanded(flex: 2, child: Text(code, style: _cell(), maxLines: 1, overflow: TextOverflow.ellipsis)),
                               Expanded(child: Text(item.grossWeight, style: _cell(), textAlign: TextAlign.center)),
                               Expanded(child: Text(item.netWeight, style: _cell(), textAlign: TextAlign.center)),
+                              Expanded(child: Text(item.mrp > 0 ? item.mrp.toString() : '', style: _cell(), textAlign: TextAlign.center)),
                               Checkbox(
                                 value: checked,
                                 activeColor: const Color(0xFF5231A7),
@@ -746,6 +747,7 @@ class _StockTransferScreenState extends State<StockTransferScreen> {
           Expanded(flex: 2, child: Text(s.tr('itemCodeLabel'), style: _header())),
           Expanded(child: Text(s.tr('grossWt'), style: _header(), textAlign: TextAlign.center)),
           Expanded(child: Text(s.tr('netWt'), style: _header(), textAlign: TextAlign.center)),
+          Expanded(child: Text(s.mrp, style: _header(), textAlign: TextAlign.center)),
           SizedBox(
             width: 42,
             child: Checkbox(

@@ -233,6 +233,8 @@ class ExcelProductService {
 
     'boxName',
 
+    'mrp',
+
   ];
 
 
@@ -281,6 +283,8 @@ class ExcelProductService {
 
     'boxName': 'Box Name',
 
+    'mrp': 'MRP',
+
   };
 
 
@@ -292,6 +296,13 @@ class ExcelProductService {
   }
 
 
+
+  /// Sheet and Excel MRP cells may include currency text or commas.
+  static double parseMrp(String raw) {
+    final cleaned = raw.trim().replaceAll(',', '').replaceAll(RegExp(r'[^\d.\-]'), '');
+    if (cleaned.isEmpty || cleaned == '-' || cleaned == '.') return 0.0;
+    return double.tryParse(cleaned) ?? 0.0;
+  }
 
   static String _cellToString(dynamic value) {
 
@@ -450,6 +461,8 @@ class ExcelProductService {
 
           boxName: _getStringFromParsedRow(row, workbook.headerIndexMap, normalizedMapping['boxname']),
 
+          mrp: parseMrp(_getStringFromParsedRow(row, workbook.headerIndexMap, normalizedMapping['mrp'])),
+
         );
 
 
@@ -544,6 +557,7 @@ class ExcelProductService {
           counterName: cell(row, 'countername'),
           branchName: cell(row, 'branchname'),
           boxName: cell(row, 'boxname'),
+          mrp: parseMrp(cell(row, 'mrp')),
         );
 
         if (item.itemCode.isEmpty && item.epc.isEmpty) continue;
@@ -694,6 +708,8 @@ class ExcelProductService {
 
       'Design Code',
 
+      'MRP',
+
     ];
 
 
@@ -751,6 +767,8 @@ class ExcelProductService {
         TextCellValue(item.productCode),
 
         TextCellValue(item.designCode),
+
+        TextCellValue(item.mrp > 0 ? item.mrp.toString() : ''),
 
       ]);
 

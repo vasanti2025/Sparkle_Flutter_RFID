@@ -17,6 +17,7 @@ import 'widgets/challan_details_dialog.dart';
 import '../utils/tag_scan_batcher.dart';
 import '../utils/barcode_scan_mixin.dart';
 import '../utils/stretch_table_widths.dart';
+import '../utils/mrp_display.dart';
 import '../utils/tray_scan_auto_stop.dart';
 import '../utils/user_facing_error.dart';
 import 'widgets/sample_print_pdf.dart';
@@ -611,7 +612,7 @@ class _SampleOutScreenState extends State<SampleOutScreen> with BarcodeScanMixin
 
     const leftW = 45.0;
     const actionW = 75.0;
-    final baseWidths = <double>[90, 60, 60, 60, 60, 60, 70, 50, 50];
+    final baseWidths = <double>[90, 60, 60, 60, 60, 60, 70, 50, 50, 70];
 
     double sum(String Function(ChallanDetailsModel) sel) =>
         items.fold(0.0, (s, it) => s + (double.tryParse(sel(it)) ?? 0.0));
@@ -624,6 +625,7 @@ class _SampleOutScreenState extends State<SampleOutScreen> with BarcodeScanMixin
     final totalFine = sum((it) => it.fineWastageWt);
     final totalQty = items.fold(0, (s, it) => s + (it.qty <= 0 ? 1 : it.qty));
     final totalPcs = items.fold(0, (s, it) => s + it.pcs);
+    final totalMrp = sum((it) => it.mrp);
 
     return Container(
       color: Colors.white,
@@ -640,6 +642,7 @@ class _SampleOutScreenState extends State<SampleOutScreen> with BarcodeScanMixin
           final colFwWt = w[6];
           final colQty = w[7];
           final colPcs = w[8];
+          final colMrp = w[9];
           final scrollableWidth = w.fold<double>(0, (a, b) => a + b);
 
           return Row(
@@ -706,6 +709,7 @@ class _SampleOutScreenState extends State<SampleOutScreen> with BarcodeScanMixin
                           _tableCell(s.headerFwWt, color: Colors.white, weight: FontWeight.bold, width: colFwWt),
                           _tableCell(s.headerQty, color: Colors.white, weight: FontWeight.bold, width: colQty),
                           _tableCell(s.headerPcs, color: Colors.white, weight: FontWeight.bold, width: colPcs),
+                          _tableCell(s.mrp, color: Colors.white, weight: FontWeight.bold, width: colMrp),
                         ],
                       ),
                     ),
@@ -739,6 +743,7 @@ class _SampleOutScreenState extends State<SampleOutScreen> with BarcodeScanMixin
                                           _tableCell(item.fineWastageWt, width: colFwWt),
                                           _tableCell('${item.qty <= 0 ? 1 : item.qty}', width: colQty),
                                           _tableCell('${item.pcs}', width: colPcs),
+                                          _tableCell(mrpDisplay(item.mrp), width: colMrp),
                                         ],
                                       ),
                                     ),
@@ -761,6 +766,7 @@ class _SampleOutScreenState extends State<SampleOutScreen> with BarcodeScanMixin
                           _tableCell(totalFine.toStringAsFixed(3), color: Colors.white, weight: FontWeight.bold, width: colFwWt),
                           _tableCell('$totalQty', color: Colors.white, weight: FontWeight.bold, width: colQty),
                           _tableCell('$totalPcs', color: Colors.white, weight: FontWeight.bold, width: colPcs),
+                          _tableCell(totalMrp > 0 ? totalMrp.toStringAsFixed(2) : '', color: Colors.white, weight: FontWeight.bold, width: colMrp),
                         ],
                       ),
                     ),

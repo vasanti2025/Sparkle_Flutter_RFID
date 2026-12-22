@@ -1,6 +1,7 @@
 {
-  "dart.flutterSdkPath": "C:\\Users\\Admin\\flutter",
+  "dart.flutterSdkPath": "E:\\flutter",
   "terminal.integrated.env.windows": {
+    "PATH": "E:\\flutter\\bin;${env:PATH}",
     "GRADLE_USER_HOME": "E:\\gradle_home",
     "PUB_CACHE": "E:\\pub_cache",
     "TEMP": "E:\\flutter_tmp",

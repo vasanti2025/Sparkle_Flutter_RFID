@@ -514,6 +514,9 @@ class _StockTransferPreviewScreenState extends State<StockTransferPreviewScreen>
                       Expanded(
                         child: Text(s.tr('netWt'), style: _header(), textAlign: TextAlign.center),
                       ),
+                      Expanded(
+                        child: Text(s.mrp, style: _header(), textAlign: TextAlign.center),
+                      ),
                     ],
                   ),
                 ),
@@ -563,6 +566,13 @@ class _StockTransferPreviewScreenState extends State<StockTransferPreviewScreen>
                             Expanded(
                               child: Text(
                                 item.netWeight,
+                                style: _cell(),
+                                textAlign: TextAlign.center,
+                              ),
+                            ),
+                            Expanded(
+                              child: Text(
+                                item.mrp > 0 ? item.mrp.toString() : '',
                                 style: _cell(),
                                 textAlign: TextAlign.center,
                               ),

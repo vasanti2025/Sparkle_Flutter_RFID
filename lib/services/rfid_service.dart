@@ -184,6 +184,18 @@ class RfidService {
     }
   }
 
+  /// True only on an RFID handheld with a hardware barcode engine.
+  /// Normal phones report false even when the Chainway decoder call succeeds.
+  Future<bool> hasRfidBarcodeHardware() async {
+    await ensureReady();
+    try {
+      return await _methodChannel.invokeMethod<bool>('hasRfidBarcodeHardware') ?? false;
+    } catch (e) {
+      debugPrint('hasRfidBarcodeHardware error: $e');
+      return false;
+    }
+  }
+
   /// Start hardware barcode scan (same as Sparkle BulkViewModel.startBarcodeScanning).
   Future<bool> startBarcodeScan() async {
     await ensureReady();

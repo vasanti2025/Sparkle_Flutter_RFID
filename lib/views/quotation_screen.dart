@@ -15,6 +15,7 @@ import 'widgets/order_details_dialog.dart';
 import 'widgets/add_customer_dialog.dart';
 import 'widgets/quotation_pdf.dart';
 import '../utils/tag_scan_batcher.dart';
+import '../utils/mrp_display.dart';
 import '../utils/barcode_scan_mixin.dart';
 import '../utils/tray_scan_auto_stop.dart';
 import '../utils/user_facing_error.dart';
@@ -668,7 +669,7 @@ class _QuotationScreenState extends State<QuotationScreen> with BarcodeScanMixin
   static const double _rowHeight = 34;
   static const double _headerHeight = 30;
   static const double _footerHeight = 34;
-  static const int _dataColCount = 9;
+  static const int _dataColCount = 10;
 
   Widget _tableCell(String text,
       {Color color = Colors.black54, FontWeight weight = FontWeight.normal, double width = _cellWidth}) {
@@ -687,7 +688,7 @@ class _QuotationScreenState extends State<QuotationScreen> with BarcodeScanMixin
   Widget _buildProductTable(QuotationViewModel vm) {
     final items = vm.productList;
     final s = context.s;
-    final headers = [s.headerPName, s.itemcode, s.headerGwt, s.headerNwt, s.headerFwWt, s.colStoneAmt, s.colDiamondAmt, s.itemAmt, s.fieldRfidCode];
+    final headers = [s.headerPName, s.itemcode, s.headerGwt, s.headerNwt, s.headerFwWt, s.colStoneAmt, s.colDiamondAmt, s.mrp, s.itemAmt, s.fieldRfidCode];
 
     double sum(String? Function(OrderItem) sel) =>
         items.fold(0.0, (s, it) => s + (double.tryParse(sel(it) ?? '') ?? 0.0));
@@ -697,6 +698,7 @@ class _QuotationScreenState extends State<QuotationScreen> with BarcodeScanMixin
     final totalStone = sum((it) => it.stoneAmt);
     final totalDiamond = sum((it) => it.diamondAmt);
     final totalAmt = sum((it) => it.itemAmt);
+    final totalMrp = sum((it) => it.mrp);
     final totals = [
       s.total,
       '${items.length}',
@@ -705,8 +707,9 @@ class _QuotationScreenState extends State<QuotationScreen> with BarcodeScanMixin
       totalFine.toStringAsFixed(3),
       totalStone.toStringAsFixed(2),
       totalDiamond.toStringAsFixed(2),
+      totalMrp > 0 ? totalMrp.toStringAsFixed(2) : '',
       totalAmt.toStringAsFixed(2),
-      totalAmt.toStringAsFixed(2),
+      '',
     ];
 
     return Container(
@@ -770,6 +773,7 @@ class _QuotationScreenState extends State<QuotationScreen> with BarcodeScanMixin
                                             cell(item.finePlusWt ?? ''),
                                             cell(item.stoneAmt ?? ''),
                                             cell(item.diamondAmt),
+                                            cell(mrpDisplay(item.mrp)),
                                             cell(item.itemAmt ?? ''),
                                             cell(item.rfidCode),
                                           ],

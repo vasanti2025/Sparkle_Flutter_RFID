@@ -231,6 +231,7 @@ END
     'categoryId',
     'productId',
     'designId',
+    'mrp',
   ];
 
   /// Call after background sync isolate closes its DB connection.
@@ -1478,28 +1479,58 @@ ORDER BY b.bulkItemId ASC, b.id ASC
   // Bulk update scan status (chunked for 2–5L inventories).
   Future<void> saveScanResultsLocally(List<BulkItem> items) async {
     if (items.isEmpty) return;
-    final db = await database;
-    const chunk = 5000;
-    for (var i = 0; i < items.length; i += chunk) {
-      final end = (i + chunk < items.length) ? i + chunk : items.length;
-      final slice = items.sublist(i, end);
-      await db.transaction((txn) async {
-        final batch = txn.batch();
-        for (final item in slice) {
-          batch.update(
-            'bulk_items',
-            {
-              'isScanned': item.isScanned,
-              'scannedStatus': item.scannedStatus,
-            },
-            where: 'bulkItemId = ?',
-            whereArgs: [item.bulkItemId],
-          );
-        }
-        await batch.commit(noResult: true);
-      });
+    await saveScanStatusLocally([
+      for (final item in items)
+        {
+          'bulkItemId': item.bulkItemId,
+          'isScanned': item.isScanned,
+          'scannedStatus': item.scannedStatus,
+        },
+    ]);
+  }
+
+  /// Fast scan-status write: two IN updates instead of one UPDATE per row.
+  Future<void> saveScanStatusLocally(List<Map<String, dynamic>> rows) async {
+    if (rows.isEmpty) return;
+    final matched = <int>[];
+    final unmatched = <int>[];
+    for (final row in rows) {
+      final rawId = row['bulkItemId'];
+      final bulkItemId = rawId is int ? rawId : int.tryParse('$rawId') ?? 0;
+      if (bulkItemId <= 0) continue;
+      final scanned = row['isScanned'] == 1 || row['isScanned'] == true;
+      if (scanned) {
+        matched.add(bulkItemId);
+      } else {
+        unmatched.add(bulkItemId);
+      }
     }
+    if (matched.isEmpty && unmatched.isEmpty) return;
+    final db = await database;
+    await db.transaction((txn) async {
+      await _updateScanStatusIds(txn, matched, 1, 'Matched');
+      await _updateScanStatusIds(txn, unmatched, 0, 'Unmatched');
+    });
     invalidateBulkCache();
+  }
+
+  Future<void> _updateScanStatusIds(
+    DatabaseExecutor db,
+    List<int> ids,
+    int isScanned,
+    String status,
+  ) async {
+    const chunk = 400;
+    for (var i = 0; i < ids.length; i += chunk) {
+      final end = i + chunk < ids.length ? i + chunk : ids.length;
+      final slice = ids.sublist(i, end);
+      final placeholders = List.filled(slice.length, '?').join(',');
+      await db.rawUpdate(
+        'UPDATE bulk_items SET isScanned = ?, scannedStatus = ? '
+        'WHERE bulkItemId IN ($placeholders)',
+        [isScanned, status, ...slice],
+      );
+    }
   }
 
   // Get items scoped for verification (minimal columns for speed)

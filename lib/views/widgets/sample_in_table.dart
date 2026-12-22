@@ -4,6 +4,7 @@ import '../../l10n/l10n_extension.dart';
 import '../../models/sample_in.dart';
 import '../../models/sample_out.dart';
 import '../../utils/stretch_table_widths.dart';
+import '../../utils/mrp_display.dart';
 
 class SampleInTable extends StatelessWidget {
   static final _headerStyle = GoogleFonts.poppins(fontSize: 11, color: Colors.white, fontWeight: FontWeight.bold);
@@ -37,7 +38,7 @@ class SampleInTable extends StatelessWidget {
   Widget build(BuildContext context) {
     const colProduct = 100.0;
     const colStatus = 45.0;
-    final baseWidths = <double>[90, 60, 60, 60, 60, 60, 70, 50, 50];
+    final baseWidths = <double>[90, 60, 60, 60, 60, 60, 70, 50, 50, 70];
 
     final matchCount = issueItems.where(isMatched).length;
     final notMatchCount = issueItems.length - matchCount;
@@ -58,6 +59,7 @@ class SampleInTable extends StatelessWidget {
         final colFwWt = w[6];
         final colQty = w[7];
         final colPcs = w[8];
+        final colMrp = w[9];
         final scrollWidth = w.fold<double>(0, (a, b) => a + b);
 
         return Column(
@@ -83,6 +85,7 @@ class SampleInTable extends StatelessWidget {
                             _header('F+W Wt', colFwWt),
                             _header('Qty', colQty),
                             _header('Pcs', colPcs),
+                            _header('MRP', colMrp),
                           ],
                         ),
                       ),
@@ -128,6 +131,7 @@ class SampleInTable extends StatelessWidget {
                                           _cell(issue['FineWastageWt']?.toString() ?? '', colFwWt),
                                           _cell('${issue['Quantity'] ?? 1}', colQty),
                                           _cell(issue['Pieces']?.toString() ?? '1', colPcs),
+                                          _cell(mrpDisplay(issue['MRP'] ?? issue['mrp']), colMrp),
                                         ],
                                       ),
                                     ),
@@ -180,6 +184,12 @@ class SampleInTable extends StatelessWidget {
                             _footerCell(sum((i) => i['FineWastageWt']?.toString() ?? '0').toStringAsFixed(3), colFwWt),
                             _footerCell('${issueItems.fold<int>(0, (s, i) => s + (int.tryParse(i['Quantity']?.toString() ?? '1') ?? 1))}', colQty),
                             _footerCell('${issueItems.fold<double>(0, (s, i) => s + (double.tryParse(i['Pieces']?.toString() ?? '0') ?? 0)).toStringAsFixed(0)}', colPcs),
+                            _footerCell(
+                              sum((i) => (i['MRP'] ?? i['mrp'])?.toString() ?? '0') > 0
+                                  ? sum((i) => (i['MRP'] ?? i['mrp'])?.toString() ?? '0').toStringAsFixed(2)
+                                  : '',
+                              colMrp,
+                            ),
                           ],
                         ),
                       ),

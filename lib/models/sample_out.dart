@@ -196,7 +196,7 @@ class SampleOutModel {
   static ChallanDetailsModel issueItemToDetails(Map<String, dynamic> json) {
     return ChallanDetailsModel(
       challanId: _jsonInt(json['Id']),
-      mrp: '0.0',
+      mrp: json['MRP']?.toString() ?? json['mrp']?.toString() ?? '0.0',
       categoryName: json['CategoryName']?.toString() ?? '',
       challanStatus: json['SampleStatus']?.toString() ?? 'SampleOut',
       productName: json['ProductName']?.toString() ?? '',

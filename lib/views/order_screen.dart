@@ -22,6 +22,7 @@ import 'widgets/order_bulk_details_dialog.dart';
 import '../utils/tag_scan_batcher.dart';
 import '../utils/barcode_scan_mixin.dart';
 import '../utils/stretch_table_widths.dart';
+import '../utils/mrp_display.dart';
 import '../utils/tray_scan_auto_stop.dart';
 import '../utils/user_facing_error.dart';
 
@@ -761,7 +762,7 @@ class _OrderScreenState extends State<OrderScreen> with BarcodeScanMixin {
   static const double _rowHeight = 34;
   static const double _headerHeight = 30;
   static const double _footerHeight = 34;
-  static const int _dataColCount = 10;
+  static const int _dataColCount = 11;
 
   Widget _tableCell(String text,
       {Color color = Colors.black54, FontWeight weight = FontWeight.normal, double width = _cellWidth}) {
@@ -782,7 +783,7 @@ class _OrderScreenState extends State<OrderScreen> with BarcodeScanMixin {
   Widget _buildProductTable(OrderViewModel vm) {
     final items = vm.productList;
     final s = context.s;
-    final headers = [s.headerPName, s.itemcode, s.colSku, s.headerGwt, s.headerNwt, s.headerFwWt, s.colStoneAmt, s.colDiamondAmt, s.itemAmt, s.fieldRfidCode];
+    final headers = [s.headerPName, s.itemcode, s.colSku, s.headerGwt, s.headerNwt, s.headerFwWt, s.colStoneAmt, s.colDiamondAmt, s.mrp, s.itemAmt, s.fieldRfidCode];
 
     // Footer totals aligned to the same columns as the rows.
     double sum(String? Function(OrderItem) sel) =>
@@ -798,6 +799,7 @@ class _OrderScreenState extends State<OrderScreen> with BarcodeScanMixin {
     final totalStone = sum((it) => it.stoneAmt);
     final totalDiamond = sum((it) => it.diamondAmt);
     final totalAmt = sum((it) => it.itemAmt);
+    final totalMrp = sum((it) => it.mrp);
     final totals = [
       s.total,
       '$totalCount',
@@ -807,6 +809,7 @@ class _OrderScreenState extends State<OrderScreen> with BarcodeScanMixin {
       totalFine.toStringAsFixed(3),
       totalStone.toStringAsFixed(2),
       totalDiamond.toStringAsFixed(2),
+      totalMrp > 0 ? totalMrp.toStringAsFixed(2) : '',
       totalAmt.toStringAsFixed(2),
       '',
     ];
@@ -875,8 +878,9 @@ class _OrderScreenState extends State<OrderScreen> with BarcodeScanMixin {
                                             cell(item.finePlusWt ?? '', 5),
                                             cell(item.stoneAmt ?? '', 6),
                                             cell(item.diamondAmt, 7),
-                                            cell(item.itemAmt ?? '', 8),
-                                            cell(item.rfidCode, 9),
+                                            cell(mrpDisplay(item.mrp), 8),
+                                            cell(item.itemAmt ?? '', 9),
+                                            cell(item.rfidCode, 10),
                                           ],
                                         ),
                                       ),

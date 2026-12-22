@@ -72,7 +72,8 @@ class ApiLoggingInterceptor extends Interceptor {
     final lowerPath = path.toLowerCase();
     if (extra['skip_api_log_body'] == true ||
         lowerPath.contains('getallstockverificationbysession') ||
-        lowerPath.contains('getstocktaking')) {
+        lowerPath.contains('getstocktaking') ||
+        lowerPath.contains('addstockverification')) {
       if (data == null) return null;
       if (data is String) return '[omitted ${data.length} chars]';
       if (data is List) return '[omitted list ${data.length}]';

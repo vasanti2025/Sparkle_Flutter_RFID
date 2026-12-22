@@ -62,7 +62,10 @@ class _StockTransferDetailScreenState extends State<StockTransferDetailScreen> {
     if (_showAllItems) {
       _selectedStatus = 'all';
     }
-    WidgetsBinding.instance.addPostFrameCallback((_) => _ensureItemsLoaded());
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await _ensureItemsLoaded();
+      await _fillLocalMrp();
+    });
   }
 
   Future<void> _ensureItemsLoaded() async {
@@ -76,6 +79,45 @@ class _StockTransferDetailScreenState extends State<StockTransferDetailScreen> {
     setState(() {
       _items = List.from(resolved);
       _loadingItems = false;
+    });
+  }
+
+  Future<void> _fillLocalMrp() async {
+    final codes = _items
+        .map((item) => item.itemCode?.trim() ?? '')
+        .where((code) => code.isNotEmpty)
+        .toSet();
+    if (codes.isEmpty) return;
+    final local = await context.read<DbService>().findBulkItemsByItemCodes(codes);
+    if (!mounted || local.isEmpty) return;
+    setState(() {
+      _items = _items.map((item) {
+        if ((double.tryParse(item.mrp ?? '') ?? 0) > 0) return item;
+        final bulk = local[item.itemCode?.trim().toUpperCase() ?? ''];
+        if (bulk == null || bulk.mrp <= 0) return item;
+        return LabelledStockItem(
+          id: item.id,
+          transferItemId: item.transferItemId,
+          itemCode: item.itemCode,
+          rfidCode: item.rfidCode,
+          requestStatus: item.requestStatus,
+          productName: item.productName,
+          categoryName: item.categoryName,
+          branchName: item.branchName,
+          grossWeight: item.grossWeight,
+          netWeight: item.netWeight,
+          mrp: bulk.mrp.toString(),
+          sourceName: item.sourceName,
+          destinationName: item.destinationName,
+          counterName: item.counterName,
+          boxName: item.boxName,
+          packetName: item.packetName,
+          counterId: item.counterId,
+          boxId: item.boxId,
+          packetId: item.packetId,
+          branchId: item.branchId,
+        );
+      }).toList();
     });
   }
 
@@ -200,6 +242,7 @@ class _StockTransferDetailScreenState extends State<StockTransferDetailScreen> {
             branchName: item.branchName,
             grossWeight: item.grossWeight,
             netWeight: item.netWeight,
+            mrp: item.mrp,
           );
         }).toList();
         _selectedIds.clear();
@@ -301,6 +344,7 @@ class _StockTransferDetailScreenState extends State<StockTransferDetailScreen> {
                 Expanded(flex: 2, child: Text(s.branch, style: _header(), textAlign: TextAlign.center)),
                 Expanded(child: Text(s.tr('grossWt'), style: _header(), textAlign: TextAlign.center)),
                 Expanded(child: Text(s.tr('netWt'), style: _header(), textAlign: TextAlign.center)),
+                Expanded(child: Text(s.mrp, style: _header(), textAlign: TextAlign.center)),
                 if (_canApprove)
                   SizedBox(
                     width: 48,
@@ -391,6 +435,13 @@ class _StockTransferDetailScreenState extends State<StockTransferDetailScreen> {
                                 Expanded(
                                   child: Text(
                                     item.netWeight ?? '-',
+                                    style: _cell(),
+                                    textAlign: TextAlign.center,
+                                  ),
+                                ),
+                                Expanded(
+                                  child: Text(
+                                    (double.tryParse(item.mrp ?? '') ?? 0) > 0 ? item.mrp! : '',
                                     style: _cell(),
                                     textAlign: TextAlign.center,
                                   ),

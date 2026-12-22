@@ -46,6 +46,7 @@ class _EditProductScreenState extends State<EditProductScreen> {
   late TextEditingController _branchNameController;
   late TextEditingController _boxNameController;
   late TextEditingController _pcsController;
+  late TextEditingController _mrpController;
 
   String? _localImagePath;
   bool _isSaving = false;
@@ -75,6 +76,7 @@ class _EditProductScreenState extends State<EditProductScreen> {
       _branchNameController.dispose();
       _boxNameController.dispose();
       _pcsController.dispose();
+      _mrpController.dispose();
     }
     super.dispose();
   }
@@ -105,6 +107,7 @@ class _EditProductScreenState extends State<EditProductScreen> {
     _branchNameController = TextEditingController(text: item.branchName);
     _boxNameController = TextEditingController(text: item.boxName);
     _pcsController = TextEditingController(text: item.pcs.toString());
+    _mrpController = TextEditingController(text: item.mrp > 0 ? item.mrp.toString() : '');
 
     _initialized = true;
   }
@@ -215,7 +218,7 @@ class _EditProductScreenState extends State<EditProductScreen> {
       unmatchedQty: _originalItem.unmatchedQty,
       matchedQty: _originalItem.matchedQty,
       unmatchedGrossWt: _originalItem.unmatchedGrossWt,
-      mrp: _originalItem.mrp,
+      mrp: double.tryParse(_mrpController.text.trim()) ?? _originalItem.mrp,
       counterName: _originalItem.counterName,
       counterId: _originalItem.counterId,
       boxId: _originalItem.boxId,
@@ -557,6 +560,12 @@ class _EditProductScreenState extends State<EditProductScreen> {
                             ),
                           ),
                         ],
+                      ),
+                      _buildTextField(
+                        controller: _mrpController,
+                        label: s.mrp,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        enabled: !isApiActiveItem,
                       ),
                     ],
                   ),

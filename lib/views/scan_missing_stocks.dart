@@ -129,10 +129,13 @@ Future<List<BulkItem>?> _readMissingStockCache(String key) async {
     if (!await file.exists()) return null;
     final decoded = jsonDecode(await file.readAsString());
     if (decoded is! List) return null;
-    return [
-      for (final row in decoded)
-        if (row is Map) BulkItem.fromMap(Map<String, dynamic>.from(row)),
-    ];
+    final out = <BulkItem>[];
+    for (var i = 0; i < decoded.length; i++) {
+      final row = decoded[i];
+      if (row is Map) out.add(BulkItem.fromMap(Map<String, dynamic>.from(row)));
+      if (i > 0 && i % 1500 == 0) await Future<void>.delayed(Duration.zero);
+    }
+    return out;
   } catch (_) {
     return null;
   }
@@ -141,8 +144,39 @@ Future<List<BulkItem>?> _readMissingStockCache(String key) async {
 Future<void> _writeMissingStockCache(String key, List<BulkItem> items) async {
   try {
     final file = await _missingStockCacheFile(key);
-    await file.writeAsString(jsonEncode([for (final item in items) item.toMap()]));
+    final sink = file.openWrite();
+    try {
+      sink.write('[');
+      for (var i = 0; i < items.length; i++) {
+        if (i > 0) sink.write(',');
+        sink.write(jsonEncode(items[i].toMap()));
+        if (i > 0 && i % 1000 == 0) {
+          await sink.flush();
+          await Future<void>.delayed(Duration.zero);
+        }
+      }
+      sink.write(']');
+    } finally {
+      await sink.close();
+    }
   } catch (_) {}
+}
+
+Future<List<BulkItem>> parseStockTakingRowsAsync(List<dynamic> raw) async {
+  final out = <BulkItem>[];
+  final seen = <String>{};
+  for (var i = 0; i < raw.length; i++) {
+    final row = raw[i];
+    if (row is Map) {
+      final item = BulkItem.fromStockTaking(row);
+      if (!_isMatchedStockStatus(item.status)) {
+        final key = _missingItemKey(item);
+        if (key.isNotEmpty && seen.add(key)) out.add(item);
+      }
+    }
+    if (i > 0 && i % 1500 == 0) await Future<void>.delayed(Duration.zero);
+  }
+  return out;
 }
 
 class _MissingRow {
@@ -180,8 +214,11 @@ class _ScanMissingStocksScreenState extends State<ScanMissingStocksScreen> {
   StreamSubscription? _triggerSub;
 
   final List<_MissingRow> _rows = [];
+  final List<_MissingRow> _visibleRows = [];
   final Map<String, int> _keyToIndex = {};
   final Set<String> _matchedKeys = {};
+  int _lookupGen = 0;
+  bool _lookupReady = false;
 
   bool _loading = true;
   bool _saving = false;
@@ -219,21 +256,31 @@ class _ScanMissingStocksScreenState extends State<ScanMissingStocksScreen> {
       if (route != null && !route.isCurrent) return;
       _toggleScan();
     });
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final args = ModalRoute.of(context)?.settings.arguments;
-      if (args is Map) {
-        final raw = args['branches'];
-        if (raw is List) {
-          _selectedBranches = [
-            for (final item in raw)
-              if ('$item'.trim().isNotEmpty) '$item'.trim(),
-          ];
-          if (_selectedBranches.isNotEmpty) {
-            _branchName = _selectedBranches.join(', ');
-          }
+  }
+
+  bool _bootstrapped = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_bootstrapped) return;
+    _bootstrapped = true;
+    final args = ModalRoute.of(context)?.settings.arguments;
+    if (args is Map) {
+      final raw = args['branches'];
+      if (raw is List) {
+        _selectedBranches = [
+          for (final item in raw)
+            if ('$item'.trim().isNotEmpty) '$item'.trim(),
+        ];
+        if (_selectedBranches.isNotEmpty) {
+          _branchName = _selectedBranches.join(', ');
         }
       }
+    }
+    _showMemoryCacheIfAny();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       unawaited(_loadMissingStocks());
     });
   }
@@ -385,17 +432,84 @@ class _ScanMissingStocksScreenState extends State<ScanMissingStocksScreen> {
     if (_branchName.isEmpty && _branchId > 0) _branchName = '$_branchId';
   }
 
-  void _publishRows(List<BulkItem> items) {
+  String _cacheKeyFor(String clientCode, List<String> selected) {
+    final date = DateFormat('yyyy-MM-dd').format(_stockDate);
+    if (selected.isEmpty) {
+      return '$clientCode|$_branchId|${_branchName.trim().toLowerCase()}|$date';
+    }
+    return '$clientCode|${selected.map((name) => name.toLowerCase()).join(',')}|$date';
+  }
+
+  void _showMemoryCacheIfAny() {
+    final selected = List<String>.from(_selectedBranches);
+    if (selected.isEmpty) _applySavedBranch();
+    final clientCode =
+        context.read<DashboardViewModel>().employee?.clientCode ?? '';
+    if (clientCode.isEmpty) return;
+    final cacheKey = _cacheKeyFor(clientCode, selected);
+    final memory = _missingStockMemory[cacheKey];
+    if (memory == null) return;
+    _cacheKey = cacheKey;
+    final matched = _missingMatchedMemory[cacheKey] ?? <String>{};
+    // Rows can paint immediately. Scan stays off until saved match keys are applied.
+    _publishRows(_dropMatchedItems(memory, matched), keepLoading: true);
+  }
+
+  void _publishRows(List<BulkItem> items, {bool keepLoading = false}) {
+    final previouslyMatched = <String>{..._matchedKeys};
     final next = <_MissingRow>[for (final item in items) _MissingRow(item)];
-    _rebuildLookup(next);
+    if (previouslyMatched.isNotEmpty) {
+      for (final row in next) {
+        if (row.keys.any(previouslyMatched.contains) ||
+            previouslyMatched.contains(_missingItemKey(row.item))) {
+          row.matched = true;
+        }
+      }
+    }
+    final lookupGen = ++_lookupGen;
+    _lookupReady = false;
     if (!mounted) return;
     setState(() {
       _rows
         ..clear()
         ..addAll(next);
-      _matchedKeys.clear();
-      _loading = false;
+      _visibleRows
+        ..clear()
+        ..addAll([
+          for (final row in next)
+            if (!row.matched) row,
+        ]);
+      _matchedKeys
+        ..clear()
+        ..addAll([
+          for (final row in next)
+            if (row.matched) ...row.keys,
+        ]);
+      _loading = true;
       _error = null;
+    });
+    unawaited(_finishLookup(next, lookupGen, keepLoading: keepLoading));
+  }
+
+  Future<void> _finishLookup(
+    List<_MissingRow> rows,
+    int lookupGen, {
+    required bool keepLoading,
+  }) async {
+    _keyToIndex.clear();
+    for (var i = 0; i < rows.length; i++) {
+      for (final key in rows[i].keys) {
+        _keyToIndex.putIfAbsent(key, () => i);
+      }
+      if (i > 0 && i % 1200 == 0) {
+        await Future<void>.delayed(Duration.zero);
+        if (!mounted || lookupGen != _lookupGen) return;
+      }
+    }
+    if (!mounted || lookupGen != _lookupGen) return;
+    setState(() {
+      _lookupReady = true;
+      if (!keepLoading) _loading = false;
     });
   }
 
@@ -426,23 +540,25 @@ class _ScanMissingStocksScreenState extends State<ScanMissingStocksScreen> {
     required String clientCode,
     required String date,
     required List<String> branchNames,
+    void Function(List<dynamic> soFar)? onPartial,
   }) async {
+    final resolved = await Future.wait(
+      branchNames.map(
+        (name) => api.resolveStockTakingBranchAddress(
+          clientCode: clientCode,
+          branchName: name,
+        ),
+      ),
+    );
     final addresses = <String>[];
     final seen = <String>{};
-    for (final name in branchNames) {
-      final address = await api.resolveStockTakingBranchAddress(
-        clientCode: clientCode,
-        branchName: name,
-      );
+    for (final address in resolved) {
       final trimmed = address.trim();
       if (trimmed.isEmpty) continue;
       if (seen.add(trimmed.toLowerCase())) addresses.add(trimmed);
     }
     if (addresses.isEmpty) return null;
-    final merged = <dynamic>[];
-    Object? lastError;
-    var loaded = 0;
-    for (final address in addresses) {
+    final results = addresses.map((address) async {
       try {
         final rows = await api.getStockTakingUnmatchedList(
           clientCode: clientCode,
@@ -450,10 +566,23 @@ class _ScanMissingStocksScreenState extends State<ScanMissingStocksScreen> {
           stockTakingDate: date,
           debugTag: 'MissingStock',
         );
-        loaded++;
-        merged.addAll(rows);
+        return (rows: rows, error: null as Object?);
       } catch (e) {
-        lastError = e;
+        return (rows: const <dynamic>[], error: e);
+      }
+    });
+    final merged = <dynamic>[];
+    Object? lastError;
+    var loaded = 0;
+    await for (final result in Stream.fromFutures(results)) {
+      if (result.error != null) {
+        lastError = result.error;
+        continue;
+      }
+      loaded++;
+      merged.addAll(result.rows);
+      if (onPartial != null && merged.isNotEmpty) {
+        onPartial(List<dynamic>.from(merged));
       }
     }
     if (loaded == 0 && lastError != null) throw lastError;
@@ -480,6 +609,7 @@ class _ScanMissingStocksScreenState extends State<ScanMissingStocksScreen> {
         setState(() {
           _loading = false;
           _rows.clear();
+          _visibleRows.clear();
           _error = context.sRead.pleaseAssignBranchFromSettings;
         });
         return;
@@ -493,27 +623,32 @@ class _ScanMissingStocksScreenState extends State<ScanMissingStocksScreen> {
         _loading = false;
         _error = context.sRead.errorSessionExpired;
         _rows.clear();
+        _visibleRows.clear();
       });
       return;
     }
 
     final date = DateFormat('yyyy-MM-dd').format(_stockDate);
-    final cacheKey = selected.isEmpty
-        ? '$clientCode|$_branchId|${_branchName.trim().toLowerCase()}|$date'
-        : '$clientCode|${selected.map((name) => name.toLowerCase()).join(',')}|$date';
+    final cacheKey = _cacheKeyFor(clientCode, selected);
     _cacheKey = cacheKey;
-    final alreadyMatched = await _readMatchedKeys(cacheKey);
-    if (!mounted || req != _loadReq) return;
     final memory = _missingStockMemory[cacheKey];
+    if (memory != null && _rows.isEmpty) {
+      final matched = _missingMatchedMemory[cacheKey] ?? <String>{};
+      _publishRows(_dropMatchedItems(memory, matched), keepLoading: true);
+    }
+    final matchedFuture = _readMatchedKeys(cacheKey);
+    final diskFuture = memory == null ? _readMissingStockCache(cacheKey) : null;
+    final alreadyMatched = await matchedFuture;
+    if (!mounted || req != _loadReq) return;
     if (memory != null) {
-      _publishRows(_dropMatchedItems(memory, alreadyMatched));
+      if (!_scanning) _publishRows(_dropMatchedItems(memory, alreadyMatched));
     } else {
-      final disk = await _readMissingStockCache(cacheKey);
+      final disk = await diskFuture;
       if (!mounted || req != _loadReq) return;
       if (disk != null) {
         final missing = _dropMatchedItems(disk, alreadyMatched);
         _missingStockMemory[cacheKey] = missing;
-        _publishRows(missing);
+        if (!_scanning) _publishRows(missing);
       } else if (_rows.isEmpty) {
         setState(() {
           _loading = true;
@@ -537,6 +672,22 @@ class _ScanMissingStocksScreenState extends State<ScanMissingStocksScreen> {
               clientCode: clientCode,
               date: date,
               branchNames: selected,
+              onPartial: (soFar) {
+                if (!mounted || req != _loadReq || _scanning || !_loading) {
+                  return;
+                }
+                unawaited(() async {
+                  final partial = _dropMatchedItems(
+                    await parseStockTakingRowsAsync(soFar),
+                    alreadyMatched,
+                  );
+                  if (!mounted || req != _loadReq || _scanning || !_loading) {
+                    return;
+                  }
+                  if (partial.isEmpty) return;
+                  _publishRows(partial, keepLoading: true);
+                }());
+              },
             );
       if (raw == null) {
         if (!mounted || req != _loadReq) return;
@@ -547,6 +698,7 @@ class _ScanMissingStocksScreenState extends State<ScanMissingStocksScreen> {
         setState(() {
           _loading = false;
           _rows.clear();
+          _visibleRows.clear();
           _error = context.sRead.pleaseAssignBranchFromSettings;
         });
         await _alertAssignBranchFromSettings();
@@ -563,7 +715,7 @@ class _ScanMissingStocksScreenState extends State<ScanMissingStocksScreen> {
         _clearMissingSpinner(req);
         return;
       }
-      final items = _dropMatchedItems(parseStockTakingRows(raw), already);
+      final items = _dropMatchedItems(await parseStockTakingRowsAsync(raw), already);
       _missingStockMemory[cacheKey] = items;
       unawaited(_writeMissingStockCache(cacheKey, items));
       _publishRows(items);
@@ -575,19 +727,11 @@ class _ScanMissingStocksScreenState extends State<ScanMissingStocksScreen> {
       }
       setState(() {
         _rows.clear();
+        _visibleRows.clear();
         _matchedKeys.clear();
         _loading = false;
         _error = UserFacingError.of(e);
       });
-    }
-  }
-
-  void _rebuildLookup(List<_MissingRow> rows) {
-    _keyToIndex.clear();
-    for (var i = 0; i < rows.length; i++) {
-      for (final key in rows[i].keys) {
-        _keyToIndex.putIfAbsent(key, () => i);
-      }
     }
   }
 
@@ -613,6 +757,7 @@ class _ScanMissingStocksScreenState extends State<ScanMissingStocksScreen> {
     final row = _rows[index];
     if (row.matched) return;
     row.matched = true;
+    _visibleRows.remove(row);
     for (final key in row.keys) {
       _matchedKeys.add(key);
     }
@@ -684,7 +829,7 @@ class _ScanMissingStocksScreenState extends State<ScanMissingStocksScreen> {
   }
 
   Future<void> _startScan() async {
-    if (_loading) {
+    if (_loading || !_lookupReady) {
       _toast(context.sRead.pleaseWaitItemsLoading);
       return;
     }
@@ -745,13 +890,18 @@ class _ScanMissingStocksScreenState extends State<ScanMissingStocksScreen> {
     try {
       final payload = <Map<String, dynamic>>[];
       final seen = <String>{};
-      for (final row in _rows) {
+      for (var i = 0; i < _rows.length; i++) {
+        final row = _rows[i];
         final code = row.item.itemCode.trim();
         if (code.isEmpty) continue;
         final dedupe = (row.item.epc.trim().isNotEmpty ? row.item.epc : code)
             .trim()
             .toUpperCase();
         if (dedupe.isEmpty || !seen.add(dedupe)) continue;
+        if (i > 0 && i % 2000 == 0) {
+          await Future<void>.delayed(Duration.zero);
+          if (!mounted) return;
+        }
         payload.add({
           'ItemCode': code,
           'Status': row.matched ? 'match' : 'unmatch',
@@ -907,7 +1057,7 @@ class _ScanMissingStocksScreenState extends State<ScanMissingStocksScreen> {
         onSave: _save,
         onScan: _toggleScan,
         isScanning: _scanning,
-        scanEnabled: !_saving,
+        scanEnabled: !_saving && !_loading && _lookupReady,
         saveEnabled: !_saving && !_loading && _rows.isNotEmpty,
       ),
     );
@@ -943,7 +1093,7 @@ class _ScanMissingStocksScreenState extends State<ScanMissingStocksScreen> {
   }
 
   Widget _buildList(dynamic s) {
-    if (_loading) {
+    if (_loading && _rows.isEmpty) {
       return const Center(child: CircularProgressIndicator(color: Color(0xFF5231A7)));
     }
     if (_error != null && _rows.isEmpty) {
@@ -954,7 +1104,7 @@ class _ScanMissingStocksScreenState extends State<ScanMissingStocksScreen> {
         ),
       );
     }
-    final unmatched = [for (final row in _rows) if (!row.matched) row];
+    final unmatched = _visibleRows;
     if (unmatched.isEmpty) {
       return Center(
         child: Column(
@@ -1037,8 +1187,12 @@ class _ScanMissingStocksScreenState extends State<ScanMissingStocksScreen> {
           Expanded(
             flex: 17,
             child: Text(
-              row.grossWt.toStringAsFixed(3),
+              item.mrp > 0
+                  ? '${row.grossWt.toStringAsFixed(3)}\nMRP ${item.mrp}'
+                  : row.grossWt.toStringAsFixed(3),
               style: AppFonts.poppins(fontSize: 10.5, color: Colors.grey[700]),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
             ),
           ),
           Expanded(

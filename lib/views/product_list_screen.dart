@@ -341,7 +341,7 @@ class _ProductListScreenState extends State<ProductListScreen> {
 
       final headers = [
         s.headerSr, s.fieldProduct, s.itemCode, s.colRfid, s.colGrossWt, s.colStoneWt,
-        s.colDiamondWt, s.colNetWt, s.fieldCategory, s.fieldDesign, s.fieldPurity, s.colSku, s.colEpc, s.colVendor
+        s.colDiamondWt, s.colNetWt, s.mrp, s.fieldCategory, s.fieldDesign, s.fieldPurity, s.colSku, s.colEpc, s.colVendor
       ];
 
       final data = List.generate(list.length, (index) {
@@ -355,6 +355,7 @@ class _ProductListScreenState extends State<ProductListScreen> {
           item.stoneWeight,
           item.diamondWeight,
           item.netWeight,
+          item.mrp > 0 ? item.mrp.toString() : '',
           item.category,
           item.design,
           item.purity,
@@ -735,7 +736,10 @@ class _ProductListScreenState extends State<ProductListScreen> {
                     const SizedBox(width: 4),
                     Expanded(
                       child: Text(
-                        'N. Wt: ${item.netWeight.isNotEmpty ? item.netWeight : "-"}',
+                        item.mrp > 0
+                            ? 'N. Wt: ${item.netWeight.isNotEmpty ? item.netWeight : "-"}  MRP: ${item.mrp}'
+                            : 'N. Wt: ${item.netWeight.isNotEmpty ? item.netWeight : "-"}',
+
                         style: GoogleFonts.poppins(
                           fontSize: 9,
                           color: Colors.black87,
@@ -858,6 +862,7 @@ class _ProductListScreenState extends State<ProductListScreen> {
                 _buildInfoRow(s.lblStoneWt, item.stoneWeight),
                 _buildInfoRow(s.lblDiamondWt, item.diamondWeight),
                 _buildInfoRow(s.lblNetWt, item.netWeight),
+                if (item.mrp > 0) _buildInfoRow(s.mrp, item.mrp.toString()),
                 _buildInfoRow(s.fieldCategory, item.category),
                 _buildInfoRow(s.fieldDesign, item.design),
                 _buildInfoRow(s.fieldPurity, item.purity),
@@ -909,6 +914,7 @@ class _ProductListScreenState extends State<ProductListScreen> {
     const double colSwt = 60;
     const double colDwt = 60;
     const double colNwt = 60;
+    const double colMrp = 70;
     const double colCat = 70;
     const double colDesign = 60;
     const double colPur = 60;
@@ -922,7 +928,7 @@ class _ProductListScreenState extends State<ProductListScreen> {
     const double colEpc = 160;
     const double colVendor = 80;
 
-    const double scrollableWidth = colProduct + colCode + colRfid + colGwt + colSwt + colDwt + colNwt + colCat + colDesign + colPur + colMakingGram + colMakingPercent + colFixMaking + colFixWastage + colStoneAmt + colDiamondAmt + colSku + colEpc + colVendor;
+    const double scrollableWidth = colProduct + colCode + colRfid + colGwt + colSwt + colDwt + colNwt + colMrp + colCat + colDesign + colPur + colMakingGram + colMakingPercent + colFixMaking + colFixWastage + colStoneAmt + colDiamondAmt + colSku + colEpc + colVendor;
 
     return Row(
       children: [
@@ -1021,6 +1027,7 @@ class _ProductListScreenState extends State<ProductListScreen> {
                         _buildHeaderCell(s.colStoneWt, colSwt),
                         _buildHeaderCell(s.colDiamondWt, colDwt),
                         _buildHeaderCell(s.colNetWt, colNwt),
+                        _buildHeaderCell(s.mrp, colMrp),
                         _buildHeaderCell(s.fieldCategory, colCat),
                         _buildHeaderCell(s.fieldDesign, colDesign),
                         _buildHeaderCell(s.fieldPurity, colPur),
@@ -1071,6 +1078,7 @@ class _ProductListScreenState extends State<ProductListScreen> {
                                     _buildDataCell(item.stoneWeight, colSwt),
                                     _buildDataCell(item.diamondWeight, colDwt),
                                     _buildDataCell(item.netWeight, colNwt),
+                                    _buildDataCell(item.mrp > 0 ? item.mrp.toString() : '', colMrp),
                                     _buildDataCell(item.category, colCat),
                                     _buildDataCell(item.design, colDesign),
                                     _buildDataCell(item.purity, colPur),

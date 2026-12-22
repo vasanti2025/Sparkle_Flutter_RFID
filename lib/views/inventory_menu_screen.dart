@@ -17,6 +17,16 @@ class InventoryMenuScreen extends StatefulWidget {
 class _InventoryMenuScreenState extends State<InventoryMenuScreen> {
   bool _isLoading = false;
 
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (!context.read<PrefService>().isWholesaleLoginUser()) return;
+      context.read<ProductViewModel>().getBranches();
+    });
+  }
+
   void _showMultiSelectionDialog({
     required String title,
     required List<String> items,

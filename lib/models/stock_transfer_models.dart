@@ -205,6 +205,7 @@ class LabelledStockItem {
   final String? branchName;
   final String? grossWeight;
   final String? netWeight;
+  final String? mrp;
   final String? sourceName;
   final String? destinationName;
   final String? counterName;
@@ -226,6 +227,7 @@ class LabelledStockItem {
     this.branchName,
     this.grossWeight,
     this.netWeight,
+    this.mrp,
     this.sourceName,
     this.destinationName,
     this.counterName,
@@ -258,6 +260,7 @@ class LabelledStockItem {
       branchName: _jsonStr(json, const ['BranchName', 'Branch']),
       grossWeight: _jsonStr(json, const ['GrossWeight', 'GrossWt']),
       netWeight: _jsonStr(json, const ['NetWeight', 'NetWt']),
+      mrp: _jsonStr(json, const ['MRP', 'mrp']),
       sourceName: _jsonStr(json, const ['SourceName']),
       destinationName: _jsonStr(json, const ['DestinationName']),
       counterName: _jsonStr(json, const ['CounterName']),

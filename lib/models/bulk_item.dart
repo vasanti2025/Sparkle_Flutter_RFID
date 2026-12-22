@@ -605,6 +605,7 @@ class BulkItem {
     String counterName = '',
     String branchName = '',
     String boxName = '',
+    double mrp = 0.0,
   }) {
     final normalizedEpc = epc.trim().isNotEmpty ? epc.trim() : (rfid.trim().isNotEmpty ? rfid.trim() : tid.trim());
     return BulkItem(
@@ -645,7 +646,7 @@ class BulkItem {
       unmatchedQty: 0,
       matchedQty: 0,
       unmatchedGrossWt: 0.0,
-      mrp: 0.0,
+      mrp: mrp,
       counterName: counterName,
       counterId: 0,
       boxId: 0,

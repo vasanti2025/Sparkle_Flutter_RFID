@@ -585,6 +585,17 @@ class HardwareControllerImpl(
             }
             "getTrayStatus" -> result.success(trayStatusMap())
             "getR6Status" -> result.success(r6StatusMap())
+            "hasRfidBarcodeHardware" -> {
+                uartExecutor.execute {
+                    val ok = try {
+                        hasRfidBarcodeHardware()
+                    } catch (e: Throwable) {
+                        Log.e(TAG, "hasRfidBarcodeHardware", e)
+                        false
+                    }
+                    mainHandler.post { result.success(ok) }
+                }
+            }
             "openBarcode" -> {
                 uartExecutor.execute {
                     val ok = try {
@@ -638,6 +649,48 @@ class HardwareControllerImpl(
             .newInstance(activity) as UhfFacade
         uhfFacade = inst
         return inst
+    }
+
+    /**
+     * Chainway barcode open/start returns true on normal phones too.
+     * A real RFID gun has a UHF UART path or a Chainway device model.
+     */
+    private fun hasRfidBarcodeHardware(): Boolean {
+        // Phones can still get a default /dev/tty path from the UHF config.
+        // A real RFID gun fills uartPath_RFID. On V2319 that path is empty.
+        val rfidUart = deviceUartField("uartPath_RFID")
+        val barcodeUart = deviceUartField("uartPath_2D")
+        val ok = isRealUart(rfidUart)
+        Log.i(TAG, "RFID barcode hardware=$ok uartPath_RFID=$rfidUart uartPath_2D=$barcodeUart")
+        return ok
+    }
+
+    private fun isRealUart(path: String): Boolean {
+        val value = path.trim()
+        return value.startsWith("/dev/") && value.length > 5
+    }
+
+    private fun deviceUartField(fieldName: String): String {
+        val classNames = listOf(
+            "com.rscja.team.mtk.DeviceConfiguration_mtk",
+            "com.rscja.team.qcom.DeviceConfiguration_qcom",
+        )
+        for (className in classNames) {
+            try {
+                val cls = Class.forName(className)
+                // Load the device table before reading the UART fields.
+                try {
+                    cls.getMethod("builderUHFConfiguration").invoke(null)
+                } catch (_: Throwable) {
+                }
+                val field = cls.getDeclaredField(fieldName)
+                field.isAccessible = true
+                val path = (field.get(null) as? String)?.trim().orEmpty()
+                if (path.isNotEmpty()) return path
+            } catch (_: Throwable) {
+            }
+        }
+        return ""
     }
 
     private fun ensureBarcodeManager() {

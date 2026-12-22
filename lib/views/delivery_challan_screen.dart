@@ -16,8 +16,11 @@ import 'widgets/add_customer_dialog.dart';
 import '../utils/tag_scan_batcher.dart';
 import '../utils/barcode_scan_mixin.dart';
 import '../utils/stretch_table_widths.dart';
+import '../utils/mrp_display.dart';
 import '../utils/tray_scan_auto_stop.dart';
+import '../utils/camera_permission_util.dart';
 import '../utils/user_facing_error.dart';
+import 'mobile_code_scanner_screen.dart';
 import 'widgets/challan_details_dialog.dart';
 
 class DeliveryChallanScreen extends StatefulWidget {
@@ -134,6 +137,32 @@ class _DeliveryChallanScreenState extends State<DeliveryChallanScreen> with Barc
     final error = await context.read<DeliveryChallanViewModel>().addProductByCodeOrRfid(code);
     if (!mounted) return;
     _handleItemCodeLookupResult(error);
+  }
+
+  /// RFID handheld: hardware barcode scanner.
+  /// Phone: camera scanner for QR and barcode, then local DB lookup.
+  Future<void> _scanRfidField() async {
+    final rfidDevice = await barcodeRfid.hasRfidBarcodeHardware();
+    if (rfidDevice) {
+      await barcodeRfid.startBarcodeScan();
+      return;
+    }
+    if (!mounted) return;
+
+    final allowed = await ensureCameraPermission();
+    if (!mounted) return;
+    if (!allowed) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(context.sRead.cameraPermissionRequired)),
+      );
+      return;
+    }
+
+    final code = await Navigator.of(context).push<String>(
+      MaterialPageRoute(builder: (_) => const MobileCodeScannerScreen()),
+    );
+    if (!mounted || code == null || code.trim().isEmpty) return;
+    onBarcodeScanned(code);
   }
 
   void _handleItemCodeLookupResult(String? error) {
@@ -570,7 +599,7 @@ class _DeliveryChallanScreenState extends State<DeliveryChallanScreen> with Barc
                                 _itemCodeCtrl.clear();
                                 setState(() => _showItemSuggestions = false);
                               } else {
-                                unawaited(startBarcodeFromIcon());
+                                unawaited(_scanRfidField());
                               }
                             },
                             child: Padding(
@@ -656,7 +685,7 @@ class _DeliveryChallanScreenState extends State<DeliveryChallanScreen> with Barc
 
     const double leftW = 45;
     const double actionW = 75;
-    final baseWidths = <double>[100, 80, 70, 70, 90, 90, 80, 85, 95, 70, 95];
+    final baseWidths = <double>[100, 80, 70, 70, 90, 90, 80, 85, 70, 95, 70, 95];
 
     // Totals calculations
     double sum(double Function(ChallanDetailsModel) sel) =>
@@ -670,6 +699,7 @@ class _DeliveryChallanScreenState extends State<DeliveryChallanScreen> with Barc
     final totalMaking = vm.totalMaking;
     final totalAmt = vm.getBaseTotal();
     final totalFine = sum((it) => double.tryParse(it.fineWastageWt) ?? 0.0);
+    final totalMrp = sum((it) => double.tryParse(it.mrp) ?? 0.0);
     final totalPcs = vm.totalPcs;
 
     return Container(
@@ -686,9 +716,10 @@ class _DeliveryChallanScreenState extends State<DeliveryChallanScreen> with Barc
           final colMaking = w[5];
           final colStone = w[6];
           final colDiamond = w[7];
-          final colAmount = w[8];
-          final colFine = w[9];
-          final colRfid = w[10];
+          final colMrp = w[8];
+          final colAmount = w[9];
+          final colFine = w[10];
+          final colRfid = w[11];
           final scrollableWidth = w.fold<double>(0, (a, b) => a + b);
 
           return Row(
@@ -773,6 +804,7 @@ class _DeliveryChallanScreenState extends State<DeliveryChallanScreen> with Barc
                           _tableCell(s.makingChg, color: Colors.white, weight: FontWeight.bold, width: colMaking),
                           _tableCell(s.colStoneAmt, color: Colors.white, weight: FontWeight.bold, width: colStone),
                           _tableCell(s.colDiamondAmt, color: Colors.white, weight: FontWeight.bold, width: colDiamond),
+                          _tableCell(s.mrp, color: Colors.white, weight: FontWeight.bold, width: colMrp),
                           _tableCell(s.amount, color: Colors.white, weight: FontWeight.bold, width: colAmount),
                           _tableCell(s.fineWt, color: Colors.white, weight: FontWeight.bold, width: colFine),
                           _tableCell(s.lblRfid, color: Colors.white, weight: FontWeight.bold, width: colRfid),
@@ -815,6 +847,7 @@ class _DeliveryChallanScreenState extends State<DeliveryChallanScreen> with Barc
                                         _tableCell('₹${vm.lineMaking(item).toStringAsFixed(2)}', width: colMaking),
                                         _tableCell('₹${item.stoneAmount}', width: colStone),
                                         _tableCell('₹${item.totalDiamondAmount}', width: colDiamond),
+                                        _tableCell(mrpDisplay(item.mrp), width: colMrp),
                                         _tableCell('₹${vm.lineAmount(item).toStringAsFixed(2)}', width: colAmount, color: const Color(0xFF1565C0), weight: FontWeight.bold),
                                         _tableCell(item.fineWastageWt, width: colFine),
                                         _tableCell(item.rfidCode, width: colRfid),
@@ -840,6 +873,7 @@ class _DeliveryChallanScreenState extends State<DeliveryChallanScreen> with Barc
                           _tableCell('₹${totalMaking.toStringAsFixed(2)}', color: Colors.white, weight: FontWeight.bold, width: colMaking),
                           _tableCell('₹${totalStone.toStringAsFixed(2)}', color: Colors.white, weight: FontWeight.bold, width: colStone),
                           _tableCell('₹${totalDiamond.toStringAsFixed(2)}', color: Colors.white, weight: FontWeight.bold, width: colDiamond),
+                          _tableCell(totalMrp > 0 ? totalMrp.toStringAsFixed(2) : '', color: Colors.white, weight: FontWeight.bold, width: colMrp),
                           _tableCell('₹${totalAmt.toStringAsFixed(2)}', color: Colors.white, weight: FontWeight.bold, width: colAmount),
                           _tableCell(totalFine.toStringAsFixed(3), color: Colors.white, weight: FontWeight.bold, width: colFine),
                           _tableCell('', width: colRfid),

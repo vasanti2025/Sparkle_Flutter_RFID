@@ -637,6 +637,8 @@ class AppStrings {
   String get noFaceDetectedLabel => _t('noFaceDetectedLabel');
   String get faceModelNotLoaded => _t('faceModelNotLoaded');
   String get cameraPermissionRequired => _t('cameraPermissionRequired');
+  String get scanQrBarcode => _t('scanQrBarcode');
+  String get pointCameraAtCode => _t('pointCameraAtCode');
   String get registerFace => _t('registerFace');
   String get deviceIpNotFound => _t('deviceIpNotFound');
   String get pleaseConnectToWifi => _t('pleaseConnectToWifi');
@@ -1476,6 +1478,8 @@ class AppStrings {
       'noFaceDetectedLabel': 'No face detected',
       'faceModelNotLoaded': 'Face model not loaded',
       'cameraPermissionRequired': 'Camera permission required',
+      'scanQrBarcode': 'Scan QR / Barcode',
+      'pointCameraAtCode': 'Point the camera at the QR code or barcode',
       'registerFace': 'Register Face',
       'deviceIpNotFound': 'Device IP not found',
       'pleaseConnectToWifi': 'Please connect to WiFi for Local Mode',
@@ -2040,6 +2044,8 @@ class AppStrings {
       'noFaceDetectedLabel': 'कोई चेहरा नहीं पाया गया',
       'faceModelNotLoaded': 'फेस मॉडल लोड नहीं हुआ',
       'cameraPermissionRequired': 'कैमरा अनुमति आवश्यक है',
+      'scanQrBarcode': 'QR / बारकोड स्कैन करें',
+      'pointCameraAtCode': 'कैमरा QR कोड या बारकोड पर रखें',
       'registerFace': 'फेस पंजीकृत करें',
       'deviceIpNotFound': 'डिवाइस आईपी नहीं मिला',
       'pleaseConnectToWifi': 'स्थानीय मोड के लिए कृपया वाईफाई से कनेक्ट करें',
@@ -2630,6 +2636,8 @@ class AppStrings {
       'noFaceDetectedLabel': 'لم يتم اكتشاف وجه',
       'faceModelNotLoaded': 'لم يتم تحميل نموذج الوجه',
       'cameraPermissionRequired': 'مطلوب إذن الكاميرا',
+      'scanQrBarcode': 'مسح QR / الباركود',
+      'pointCameraAtCode': 'وجّه الكاميرا نحو رمز QR أو الباركود',
       'registerFace': 'تسجيل الوجه',
       'deviceIpNotFound': 'لم يتم العثور على عنوان IP للجهاز',
       'pleaseConnectToWifi': 'يرجى الاتصال بشبكة WiFi للوضع المحلي',
