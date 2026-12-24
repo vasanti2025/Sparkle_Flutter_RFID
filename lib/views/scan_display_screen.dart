@@ -1955,6 +1955,24 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
     return list;
   }
 
+  /// Mail unmatched rows follow the Category / Product / Design chosen on screen.
+  /// With no selection, every unmatched item is included, same as before.
+  bool _itemInSelectedMailScope(ScannedBulkItem item) {
+    if (_selectedCategories.isNotEmpty &&
+        !_selectedCategories.contains(_inventoryGroupLabel(item.category))) {
+      return false;
+    }
+    if (_selectedProducts.isNotEmpty &&
+        !_selectedProducts.contains(_inventoryGroupLabel(item.productName))) {
+      return false;
+    }
+    if (_selectedDesigns.isNotEmpty &&
+        !_selectedDesigns.contains(_inventoryGroupLabel(item.design))) {
+      return false;
+    }
+    return true;
+  }
+
   /// Current visible list before tab filter — used when starting scan (Kotlin displayItems on ALL).
   List<ScannedBulkItem> _getDisplayScopeItems() => _getNavScopeItems();
 
@@ -2280,7 +2298,8 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
       "Gross Wt", "Stone Wt", "Net Wt", "MRP", "Status"
     ]);
 
-    for (var item in _scannedItems.where((i) => i.currentScannedStatus == 'Unmatched')) {
+    for (var item in _scannedItems.where((i) =>
+        i.currentScannedStatus == 'Unmatched' && _itemInSelectedMailScope(i))) {
       writeRow([
         item.counterName, item.category, item.productName, item.purity,
         item.rfid, item.itemCode, item.originalBulkItem.pcs,
@@ -2338,10 +2357,11 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
     String? selectedEmail;
     String newEmail = '';
     bool isSending = false;
+    final emailController = TextEditingController();
     final s = context.sRead;
 
     try {
-    showAppDialog(
+    await showAppDialog(
       context: host,
       barrierDismissible: false,
       builder: (context) {
@@ -2365,39 +2385,45 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
                         style: AppFonts.poppins(fontWeight: FontWeight.w600, fontSize: 13, color: Colors.grey[700]),
                       ),
                       const SizedBox(height: 6),
-                      Container(
-                        constraints: const BoxConstraints(maxHeight: 120),
-                        child: ListView.builder(
-                          shrinkWrap: true,
-                          itemCount: savedEmails.length,
-                          itemBuilder: (context, idx) {
-                            final email = savedEmails[idx];
-                            final isSelected = selectedEmail == email;
-                            return InkWell(
+                      // Column, not a shrink-wrapped ListView: AlertDialog
+                      // measures intrinsic size, and a viewport cannot.
+                      Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (final email in savedEmails)
+                            InkWell(
                               onTap: isSending
                                   ? null
                                   : () {
                                       setDialogState(() {
                                         selectedEmail = email;
                                         newEmail = email;
+                                        emailController.value = TextEditingValue(
+                                          text: email,
+                                          selection: TextSelection.collapsed(
+                                            offset: email.length,
+                                          ),
+                                        );
                                       });
                                     },
                               child: Container(
+                                width: double.infinity,
                                 padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
-                                color: isSelected ? Colors.grey[200] : Colors.transparent,
+                                color: selectedEmail == email
+                                    ? Colors.grey[200]
+                                    : Colors.transparent,
                                 child: Text(
                                   email,
                                   style: AppFonts.poppins(fontSize: 13),
                                 ),
                               ),
-                            );
-                          },
-                        ),
+                            ),
+                        ],
                       ),
                       const SizedBox(height: 12),
                     ],
                     TextField(
-                      controller: TextEditingController(text: newEmail)..selection = TextSelection.fromPosition(TextPosition(offset: newEmail.length)),
+                      controller: emailController,
                       enabled: !isSending,
                       decoration: InputDecoration(
                         labelText: s.enterEmailAddress,
@@ -2425,7 +2451,8 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
                   onPressed: isSending
                       ? null
                       : () async {
-                          final emailToSend = newEmail.trim().isNotEmpty ? newEmail.trim() : (selectedEmail ?? '').trim();
+                          final typedEmail = emailController.text.trim();
+                          final emailToSend = typedEmail.isNotEmpty ? typedEmail : (selectedEmail ?? '').trim();
                           if (emailToSend.isEmpty) {
                             _showToast(s.pleaseEnterOrSelectEmail, messengerContext: host);
                             return;
@@ -2509,6 +2536,8 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
             ? s.noInternetConnection
             : s.failedWithMessage(UserFacingError.of(e)));
       }
+    } finally {
+      emailController.dispose();
     }
   }
 

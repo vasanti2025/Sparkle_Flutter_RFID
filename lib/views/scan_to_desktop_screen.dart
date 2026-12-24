@@ -1164,15 +1164,11 @@ class _ScanToDesktopScreenState extends State<ScanToDesktopScreen> {
                           ),
                         ),
                         const SizedBox(height: 6),
-                        Container(
-                          constraints: const BoxConstraints(maxHeight: 120),
-                          child: ListView.builder(
-                            shrinkWrap: true,
-                            itemCount: savedEmails.length,
-                            itemBuilder: (context, idx) {
-                              final email = savedEmails[idx];
-                              final isSelected = selectedEmail == email;
-                              return InkWell(
+                        Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            for (final email in savedEmails)
+                              InkWell(
                                 onTap: isSending
                                     ? null
                                     : () {
@@ -1185,13 +1181,15 @@ class _ScanToDesktopScreenState extends State<ScanToDesktopScreen> {
                                         });
                                       },
                                 child: Container(
+                                  width: double.infinity,
                                   padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
-                                  color: isSelected ? Colors.grey[200] : Colors.transparent,
+                                  color: selectedEmail == email
+                                      ? Colors.grey[200]
+                                      : Colors.transparent,
                                   child: Text(email, style: GoogleFonts.poppins(fontSize: 13)),
                                 ),
-                              );
-                            },
-                          ),
+                              ),
+                          ],
                         ),
                         const SizedBox(height: 12),
                       ],
