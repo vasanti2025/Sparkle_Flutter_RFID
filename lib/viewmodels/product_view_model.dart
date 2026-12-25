@@ -284,20 +284,19 @@ class ProductViewModel extends ChangeNotifier {
           receivePort.close();
           _syncSubscription?.cancel();
           _syncSubscription = null;
-          _dbService.resetConnection();
-          invalidateStockList();
-          notifyListeners();
+          unawaited(_finishSyncConnection(success: true));
           break;
         case 'error':
           _isLoading = false;
-          _errorMessage =
-              message['message'] ?? 'Unknown error occurred during sync';
+          _errorMessage = UserFacingError.fromMessage(
+            message['message']?.toString(),
+            fallback: 'Unknown error occurred during sync',
+          );
           _syncStatusText = 'Sync failed';
           receivePort.close();
           _syncSubscription?.cancel();
           _syncSubscription = null;
-          _dbService.resetConnection();
-          notifyListeners();
+          unawaited(_finishSyncConnection(success: false));
           break;
       }
     });
@@ -308,13 +307,32 @@ class ProductViewModel extends ChangeNotifier {
       await Isolate.spawn(SyncIsolate.run, params, debugName: 'productSync');
     } catch (e) {
       _isLoading = false;
-      _errorMessage = 'Failed to start sync: $e';
+      _errorMessage = UserFacingError.fromMessage(
+        'Failed to start sync: $e',
+        fallback: 'Failed to start sync',
+      );
       _syncStatusText = 'Sync failed';
       receivePort.close();
       await _syncSubscription?.cancel();
       _syncSubscription = null;
+      try {
+        await _dbService.resetConnection();
+      } catch (_) {}
       notifyListeners();
     }
+  }
+
+  Future<void> _finishSyncConnection({required bool success}) async {
+    try {
+      await _dbService.resetConnection();
+      await _dbService.database;
+    } catch (e) {
+      if (!success) {
+        _errorMessage ??= e.toString().replaceFirst('Exception: ', '');
+      }
+    }
+    if (success) invalidateStockList();
+    notifyListeners();
   }
 
   @override
@@ -761,9 +779,9 @@ class ProductViewModel extends ChangeNotifier {
     String? filterValue,
     void Function(int loaded, int total)? onProgress,
   }) async {
-    const pageSize = 2500;
-    // Handhelds in the field inventory ~50k SKUs; keep a hard cap above that.
-    const maxItems = 50000;
+    const pageSize = 800;
+    // Keep a 1 lakh catalogue loadable. Pages still yield so the screen stays alive.
+    const maxItems = 120000;
 
     final total = await _dbService.getScanDisplayItemCount(
       filterType: filterType,
@@ -776,14 +794,27 @@ class ProductViewModel extends ChangeNotifier {
 
     final target = total > maxItems ? maxItems : total;
     final all = <BulkItem>[];
-    for (int offset = 0; offset < target; offset += pageSize) {
+    int? afterBulkItemId;
+    int? afterId;
+    while (all.length < target) {
       final batch = await _dbService.getScanDisplayItemsPaged(
         pageSize,
-        offset,
+        0,
         filterType: filterType,
         filterValue: filterValue,
+        afterBulkItemId: afterBulkItemId,
+        afterId: afterId,
       );
-      all.addAll(batch);
+      if (batch.isEmpty) break;
+      final room = target - all.length;
+      if (batch.length > room) {
+        all.addAll(batch.take(room));
+      } else {
+        all.addAll(batch);
+      }
+      final last = batch.last;
+      afterBulkItemId = last.bulkItemId;
+      afterId = last.id ?? 0;
       onProgress?.call(all.length, target);
       // Let the UI breathe — prevents ANR / "system hanging".
       await Future<void>.delayed(Duration.zero);
@@ -809,6 +840,20 @@ class ProductViewModel extends ChangeNotifier {
   Future<void> saveScanStatusResults(List<Map<String, dynamic>> rows) async {
     try {
       await _dbService.saveScanStatusLocally(rows);
+    } catch (e) {
+      debugPrint('Error saving scan status: $e');
+    }
+  }
+
+  Future<void> saveScanStatusIds({
+    required List<int> matched,
+    required List<int> unmatched,
+  }) async {
+    try {
+      await _dbService.saveScanStatusIds(
+        matched: matched,
+        unmatched: unmatched,
+      );
     } catch (e) {
       debugPrint('Error saving scan status: $e');
     }
@@ -938,6 +983,62 @@ class ProductViewModel extends ChangeNotifier {
     }
   }
 
+  /// Upload a verification JSON file already written to disk.
+  /// Same API as [uploadVerification], without holding the item list in RAM.
+  Future<bool> uploadVerificationFile({
+    required String clientCode,
+    required String filePath,
+    int? counterId,
+    String? counterName,
+    int? branchId,
+    String? branchName,
+    String? deviceCode,
+  }) async {
+    _isLoading = true;
+    _errorMessage = null;
+    notifyListeners();
+    try {
+      var ok = false;
+      try {
+        ok = await _apiService.uploadStockVerificationFile(
+          clientCode,
+          filePath,
+          deviceCode: deviceCode,
+          counterId: counterId,
+          counterName: counterName,
+          branchId: branchId,
+          branchName: branchName,
+        );
+      } catch (_) {
+        ok = false;
+      }
+      if (!ok) {
+        ok = await _apiService.uploadStockVerificationFile(
+          clientCode,
+          filePath,
+          deviceCode: deviceCode,
+          counterId: counterId,
+          counterName: counterName,
+          branchId: branchId,
+          branchName: branchName,
+        );
+      }
+      if (!ok) throw Exception('File upload failed');
+      return true;
+    } catch (e) {
+      _errorMessage = UserFacingError.of(e);
+      notifyListeners();
+      return false;
+    } finally {
+      _isLoading = false;
+      notifyListeners();
+      try {
+        final file = File(filePath);
+        if (await file.exists()) await file.delete();
+      } catch (_) {}
+    }
+  }
+
   /// Stream JSON to disk (avoids one huge String for 20k–5L items).
   Future<File> _writeStockVerificationJsonFile(
     String clientCode,
@@ -961,7 +1062,7 @@ class ProductViewModel extends ChangeNotifier {
       for (var i = 0; i < items.length; i++) {
         if (i > 0) buf.write(',');
         _writeVerificationItem(buf, items[i]);
-        if (i > 0 && i % 2000 == 0) {
+        if (i > 0 && i % 1000 == 0) {
           sink.write(buf.toString());
           buf.clear();
           await sink.flush();
@@ -974,6 +1075,53 @@ class ProductViewModel extends ChangeNotifier {
       await sink.close();
     }
     return file;
+  }
+}
+
+/// Writes verification JSON one row at a time so a 1 lakh save does not
+/// keep a second full copy of the catalog in memory.
+class StockVerificationJsonWriter {
+  IOSink? _sink;
+  File? _file;
+  int _count = 0;
+  final StringBuffer _buf = StringBuffer();
+
+  int get count => _count;
+
+  Future<void> open(String clientCode) async {
+    final dir = await getTemporaryDirectory();
+    _file = File(
+      p.join(dir.path, 'stock_items_${DateTime.now().millisecondsSinceEpoch}.json'),
+    );
+    _sink = _file!.openWrite(encoding: utf8);
+    _sink!.write('{"ClientCode":');
+    _sink!.write(jsonEncode(clientCode));
+    _sink!.write(',"Items":[');
+  }
+
+  Future<void> add(Map<String, dynamic> item) async {
+    final sink = _sink;
+    if (sink == null) return;
+    if (_count > 0) _buf.write(',');
+    _writeVerificationItem(_buf, item);
+    _count++;
+    if (_count % 800 == 0) {
+      sink.write(_buf.toString());
+      _buf.clear();
+      await sink.flush();
+      await Future<void>.delayed(Duration.zero);
+    }
+  }
+
+  Future<String?> close() async {
+    final sink = _sink;
+    final file = _file;
+    if (sink == null || file == null) return null;
+    if (_buf.isNotEmpty) sink.write(_buf.toString());
+    sink.write(']}');
+    await sink.close();
+    _sink = null;
+    return file.path;
   }
 }
 

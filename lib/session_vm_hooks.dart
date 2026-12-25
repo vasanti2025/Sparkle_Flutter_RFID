@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import 'viewmodels/delivery_challan_view_model.dart';
 import 'viewmodels/product_view_model.dart';
 import 'viewmodels/stock_transfer_view_model.dart';
 
@@ -28,6 +29,15 @@ void startProductSyncAfterLogin(BuildContext context) {
   }, context);
 }
 
+void startDeliveryChallanPrefetchAfterLogin(BuildContext context) {
+  _retry(() {
+    final challanVm = context.read<DeliveryChallanViewModel>();
+    Future<void>.delayed(const Duration(seconds: 2), () {
+      unawaited(challanVm.prefetchChallanList());
+    });
+  }, context);
+}
+
 Future<void> resetProductAndStockForLogout(BuildContext context) async {
   try {
     await context.read<ProductViewModel>().resetForLogout();
@@ -35,6 +45,10 @@ Future<void> resetProductAndStockForLogout(BuildContext context) async {
   if (!context.mounted) return;
   try {
     context.read<StockTransferViewModel>().resetSession();
+  } catch (_) {}
+  if (!context.mounted) return;
+  try {
+    context.read<DeliveryChallanViewModel>().resetForLogout();
   } catch (_) {}
 }
 

@@ -4,241 +4,160 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:intl/intl.dart';
 import '../../l10n/l10n_extension.dart';
 import '../../models/delivery_challan.dart';
+import '../../utils/delivery_challan_print_mapper.dart';
 import '../../utils/pdf_open_util.dart';
 
+/// Delivery Challan PDF — same data and layout as Sparkle generateDeliveryChallanPdf.
 Future<void> printDeliveryChallanPdf({
   required BuildContext context,
   required DeliveryChallanModel challan,
   required String orgName,
+  List<ChallanDetailsModel>? itemsOverride,
+  String? phone,
 }) async {
+  // orgName kept for existing call sites; Sparkle challan PDF header uses customer data.
   try {
     final pdf = pw.Document();
+    final details = (itemsOverride != null && itemsOverride.isNotEmpty)
+        ? itemsOverride
+        : challan.challanDetails;
+    final items = mapChallanItemsForPrint(details);
 
-    final String custName = challan.customerName ?? 'Walk-in Customer';
-    // Format date
+    final custName = (challan.customerName ?? '').trim();
+    final phoneText = (phone ?? challan.customerMobile ?? '').trim();
+
     String formattedDate = '';
-    if (challan.createdOn != null) {
+    if (challan.createdOn != null && challan.createdOn!.trim().isNotEmpty) {
       try {
-        final parsed = DateTime.parse(challan.createdOn!);
-        formattedDate = DateFormat('dd-MM-yyyy').format(parsed);
+        formattedDate = DateFormat('dd-MM-yyyy').format(DateTime.parse(challan.createdOn!));
       } catch (_) {
-        formattedDate = challan.createdOn!;
+        formattedDate = challanPrintDateOnly(challan.createdOn);
       }
     } else {
       formattedDate = DateFormat('dd-MM-yyyy').format(DateTime.now());
     }
 
-    // Group items for the summary table
-    final Map<String, List<ChallanDetailsModel>> grouped = {};
-    for (final item in challan.challanDetails) {
-      final name = item.productName;
-      if (!grouped.containsKey(name)) {
-        grouped[name] = [];
-      }
-      grouped[name]!.add(item);
+    final grouped = <String, List<DeliveryChallanPrintItem>>{};
+    for (final item in items) {
+      grouped.putIfAbsent(item.itemName, () => []).add(item);
     }
 
-    final summaryRows = grouped.entries.map((entry) {
-      final name = entry.key;
-      final list = entry.value;
-      final int totalPcs = list.length;
-      final double totalGross = list.fold(0.0, (sum, x) => sum + (double.tryParse(x.grossWt) ?? 0.0));
-      final double totalNet = list.fold(0.0, (sum, x) => sum + (double.tryParse(x.netWt) ?? 0.0));
-      return {
-        'name': name,
-        'pcs': totalPcs,
-        'gross': totalGross,
-        'net': totalNet,
-      };
-    }).toList();
+    final headerStyle = pw.TextStyle(font: pw.Font.courier(), fontSize: 10);
+    final cellStyle = pw.TextStyle(font: pw.Font.courier(), fontSize: 9);
+    final cellBold = pw.TextStyle(
+      font: pw.Font.courierBold(),
+      fontSize: 9,
+      fontWeight: pw.FontWeight.bold,
+    );
 
     pdf.addPage(
       pw.MultiPage(
         pageFormat: PdfPageFormat.a4,
-        margin: const pw.EdgeInsets.all(24),
+        margin: const pw.EdgeInsets.all(28),
         build: (pw.Context pContext) {
           return [
-            // Top Header Section
             pw.Row(
               mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+              crossAxisAlignment: pw.CrossAxisAlignment.start,
               children: [
                 pw.Column(
                   crossAxisAlignment: pw.CrossAxisAlignment.start,
                   children: [
-                    pw.Text(
-                      orgName.isNotEmpty ? orgName : 'SPARKLE RFID',
-                      style: pw.TextStyle(fontSize: 14, fontWeight: pw.FontWeight.bold),
-                    ),
-                    pw.SizedBox(height: 4),
-                    pw.Text('Client Code: ${challan.clientCode}', style: const pw.TextStyle(fontSize: 10)),
-                    pw.SizedBox(height: 2),
-                    pw.Text('Name: $custName', style: const pw.TextStyle(fontSize: 10)),
+                    pw.Text(custName, style: headerStyle),
+                    pw.SizedBox(height: 6),
+                    pw.Text('Phone : $phoneText', style: headerStyle),
                   ],
                 ),
                 pw.Column(
                   crossAxisAlignment: pw.CrossAxisAlignment.end,
                   children: [
-                    pw.Text('Date: $formattedDate', style: const pw.TextStyle(fontSize: 10)),
-                    pw.SizedBox(height: 4),
-                    pw.Text('Challan No: ${challan.challanNo ?? challan.invoiceNo ?? '-'}', style: pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold)),
-                    pw.SizedBox(height: 2),
-                    pw.Text('Status: Sold (Challan Summary)', style: const pw.TextStyle(fontSize: 10)),
+                    pw.Text('Date: $formattedDate', style: headerStyle),
+                    pw.SizedBox(height: 6),
+                    pw.Text('Status: Order Summary', style: headerStyle),
                   ],
                 ),
               ],
             ),
             pw.SizedBox(height: 16),
-            pw.Divider(thickness: 1, color: PdfColors.grey300),
-            pw.SizedBox(height: 8),
-
-            // Main Items Table Title
-            pw.Text(
-              'Item Listing',
-              style: pw.TextStyle(fontSize: 11, fontWeight: pw.FontWeight.bold),
-            ),
-            pw.SizedBox(height: 6),
-
-            // Items Table
             pw.Table(
-              border: pw.TableBorder.all(color: PdfColors.grey300, width: 0.5),
+              border: pw.TableBorder.all(color: PdfColors.black, width: 1),
               columnWidths: {
-                0: const pw.FixedColumnWidth(30), // S.No
-                1: const pw.FlexColumnWidth(3),   // Item Name
-                2: const pw.FixedColumnWidth(40), // Pcs
-                3: const pw.FixedColumnWidth(60), // Gross Wt
-                4: const pw.FixedColumnWidth(60), // Stone Wt
-                5: const pw.FixedColumnWidth(60), // Net Wt
-                6: const pw.FixedColumnWidth(70), // Amount
+                0: const pw.FlexColumnWidth(0.08),
+                1: const pw.FlexColumnWidth(0.30),
+                2: const pw.FlexColumnWidth(0.08),
+                3: const pw.FlexColumnWidth(0.14),
+                4: const pw.FlexColumnWidth(0.14),
+                5: const pw.FlexColumnWidth(0.14),
+                6: const pw.FlexColumnWidth(0.12),
               },
               children: [
-                // Header row
                 pw.TableRow(
-                  decoration: const pw.BoxDecoration(color: PdfColors.grey200),
+                  decoration: const pw.BoxDecoration(color: PdfColor.fromInt(0xFFF2F2F2)),
                   children: [
-                    _pdfCell('S.No', isHeader: true),
-                    _pdfCell('Item Name', isHeader: true, alignLeft: true),
-                    _pdfCell('Pcs', isHeader: true),
-                    _pdfCell('Gross Wt', isHeader: true),
-                    _pdfCell('Stone Wt', isHeader: true),
-                    _pdfCell('Net Wt', isHeader: true),
-                    _pdfCell('Amount', isHeader: true),
+                    _pdfCell('S.No', style: cellBold),
+                    _pdfCell('Item Name', style: cellBold, alignLeft: true),
+                    _pdfCell('Pcs', style: cellBold),
+                    _pdfCell('Gross Wt', style: cellBold),
+                    _pdfCell('Stone Wt', style: cellBold),
+                    _pdfCell('Net Wt', style: cellBold),
+                    _pdfCell('Amount', style: cellBold),
                   ],
                 ),
-                // Rows
-                ...List.generate(challan.challanDetails.length, (index) {
-                  final item = challan.challanDetails[index];
-                  final double gr = double.tryParse(item.grossWt) ?? 0.0;
-                  final double st = double.tryParse(item.stoneAmount) ?? 0.0;
-                  final double nt = double.tryParse(item.netWt) ?? 0.0;
-                  final double amt = double.tryParse(item.amount) ?? 0.0;
-
+                ...List.generate(items.length, (index) {
+                  final item = items[index];
                   return pw.TableRow(
                     children: [
-                      _pdfCell('${index + 1}'),
-                      _pdfCell(item.productName, alignLeft: true),
-                      _pdfCell(item.pcs > 0 ? item.pcs.toString() : '1'),
-                      _pdfCell(gr.toStringAsFixed(3)),
-                      _pdfCell(st.toStringAsFixed(3)),
-                      _pdfCell(nt.toStringAsFixed(3)),
-                      _pdfCell(amt.toStringAsFixed(2)),
+                      _pdfCell('${index + 1}', style: cellStyle),
+                      _pdfCell(item.itemName, style: cellStyle, alignLeft: true),
+                      _pdfCell('${item.pcs}', style: cellStyle),
+                      _pdfCell(formatPrintWeight(parsePrintNumber(item.grossWt)), style: cellStyle),
+                      _pdfCell(formatPrintWeight(parsePrintNumber(item.stoneWt)), style: cellStyle),
+                      _pdfCell(formatPrintWeight(parsePrintNumber(item.netWt)), style: cellStyle),
+                      _pdfCell(formatPrintAmount(parsePrintNumber(item.itemAmount)), style: cellStyle),
                     ],
                   );
                 }),
               ],
             ),
-            pw.SizedBox(height: 20),
-
-            // Summary Table Title
-            pw.Text(
-              'Summary Table (Grouped)',
-              style: pw.TextStyle(fontSize: 11, fontWeight: pw.FontWeight.bold),
-            ),
-            pw.SizedBox(height: 6),
-
-            // Summary Table
+            pw.SizedBox(height: 18),
             pw.Table(
-              border: pw.TableBorder.all(color: PdfColors.grey300, width: 0.5),
+              border: pw.TableBorder.all(color: PdfColors.black, width: 1),
               columnWidths: {
-                0: const pw.FlexColumnWidth(3),   // Item Name
-                1: const pw.FixedColumnWidth(60), // Total Pcs
-                2: const pw.FixedColumnWidth(80), // Total Gross Wt
-                3: const pw.FixedColumnWidth(80), // Total Net Wt
+                0: const pw.FlexColumnWidth(0.35),
+                1: const pw.FlexColumnWidth(0.20),
+                2: const pw.FlexColumnWidth(0.23),
+                3: const pw.FlexColumnWidth(0.22),
               },
               children: [
                 pw.TableRow(
-                  decoration: const pw.BoxDecoration(color: PdfColors.grey200),
+                  decoration: const pw.BoxDecoration(color: PdfColor.fromInt(0xFFF2F2F2)),
                   children: [
-                    _pdfCell('Item Name', isHeader: true, alignLeft: true),
-                    _pdfCell('Total Pcs', isHeader: true),
-                    _pdfCell('Total Gross', isHeader: true),
-                    _pdfCell('Total Net', isHeader: true),
+                    _pdfCell('Item Name', style: cellBold, alignLeft: true),
+                    _pdfCell('Total Pcs', style: cellBold),
+                    _pdfCell('Total Gross Wt', style: cellBold),
+                    _pdfCell('Total Net Wt', style: cellBold),
                   ],
                 ),
-                ...summaryRows.map((row) {
+                ...grouped.entries.map((entry) {
+                  final list = entry.value;
+                  final totalPcs = list.fold<int>(0, (sum, x) => sum + x.pcs);
+                  final totalGross = list.fold<double>(
+                    0.0,
+                    (sum, x) => sum + parsePrintNumber(x.grossWt),
+                  );
+                  final totalNet = list.fold<double>(
+                    0.0,
+                    (sum, x) => sum + parsePrintNumber(x.netWt),
+                  );
                   return pw.TableRow(
                     children: [
-                      _pdfCell(row['name'] as String, alignLeft: true),
-                      _pdfCell(row['pcs'].toString()),
-                      _pdfCell((row['gross'] as double).toStringAsFixed(3)),
-                      _pdfCell((row['net'] as double).toStringAsFixed(3)),
+                      _pdfCell(entry.key, style: cellStyle, alignLeft: true),
+                      _pdfCell('$totalPcs', style: cellStyle),
+                      _pdfCell(formatPrintWeight(totalGross), style: cellStyle),
+                      _pdfCell(formatPrintWeight(totalNet), style: cellStyle),
                     ],
                   );
                 }),
-              ],
-            ),
-            pw.SizedBox(height: 24),
-
-            // Totals and Aggregates Box
-            pw.Row(
-              mainAxisAlignment: pw.MainAxisAlignment.end,
-              children: [
-                pw.Container(
-                  width: 200,
-                  padding: const pw.EdgeInsets.all(8),
-                  decoration: pw.BoxDecoration(
-                    border: pw.Border.all(color: PdfColors.grey400, width: 0.5),
-                  ),
-                  child: pw.Column(
-                    children: [
-                      _pdfSummaryRow('Qty / Items:', '${challan.qty ?? challan.challanDetails.length}'),
-                      _pdfSummaryRow('Gross Weight:', '${challan.grossWt ?? 0.0} g'),
-                      _pdfSummaryRow('Net Weight:', '${challan.netWt ?? 0.0} g'),
-                      pw.Divider(thickness: 0.5, color: PdfColors.grey300),
-                      if (challan.gstApplied?.toUpperCase() == 'TRUE') ...[
-                        _pdfSummaryRow('Total GST (3%):', '₹${challan.totalGSTAmount ?? '0.0'}'),
-                      ],
-                      _pdfSummaryRow(
-                        'Grand Total:',
-                        '₹${challan.totalAmount ?? '0.0'}',
-                        isBold: true,
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            pw.SizedBox(height: 40),
-
-            // Billed / Sold by footer
-            pw.Row(
-              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-              children: [
-                pw.Column(
-                  crossAxisAlignment: pw.CrossAxisAlignment.start,
-                  children: [
-                    pw.Text('Billed By: ${challan.billedBy ?? '-'}', style: const pw.TextStyle(fontSize: 9)),
-                    pw.SizedBox(height: 4),
-                    pw.Text('Sold By: ${challan.soldBy ?? '-'}', style: const pw.TextStyle(fontSize: 9)),
-                  ],
-                ),
-                pw.Column(
-                  crossAxisAlignment: pw.CrossAxisAlignment.end,
-                  children: [
-                    pw.Container(width: 80, height: 1, color: PdfColors.grey400),
-                    pw.SizedBox(height: 4),
-                    pw.Text('Authorized Signature', style: const pw.TextStyle(fontSize: 9)),
-                  ],
-                ),
               ],
             ),
           ];
@@ -248,7 +167,7 @@ Future<void> printDeliveryChallanPdf({
 
     final ok = await PdfOpenUtil.openPdfBytes(
       bytes: await pdf.save(),
-      fileName: 'Challan_${challan.challanNo ?? challan.invoiceNo ?? challan.id}.pdf',
+      fileName: 'Delivery_Challan_${challan.challanNo ?? challan.invoiceNo ?? challan.id}.pdf',
     );
     if (!ok && context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -264,43 +183,13 @@ Future<void> printDeliveryChallanPdf({
   }
 }
 
-pw.Widget _pdfCell(String text, {bool isHeader = false, bool alignLeft = false}) {
+pw.Widget _pdfCell(String text, {required pw.TextStyle style, bool alignLeft = false}) {
   return pw.Padding(
-    padding: const pw.EdgeInsets.all(5),
+    padding: const pw.EdgeInsets.symmetric(horizontal: 6, vertical: 5),
     child: pw.Text(
       text,
-      textAlign: alignLeft
-          ? pw.TextAlign.left
-          : pw.TextAlign.center,
-      style: pw.TextStyle(
-        fontSize: isHeader ? 9 : 8,
-        fontWeight: isHeader ? pw.FontWeight.bold : pw.FontWeight.normal,
-      ),
-    ),
-  );
-}
-
-pw.Widget _pdfSummaryRow(String label, String val, {bool isBold = false}) {
-  return pw.Padding(
-    padding: const pw.EdgeInsets.symmetric(vertical: 2),
-    child: pw.Row(
-      mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-      children: [
-        pw.Text(
-          label,
-          style: pw.TextStyle(
-            fontSize: 9,
-            fontWeight: isBold ? pw.FontWeight.bold : pw.FontWeight.normal,
-          ),
-        ),
-        pw.Text(
-          val,
-          style: pw.TextStyle(
-            fontSize: 9,
-            fontWeight: isBold ? pw.FontWeight.bold : pw.FontWeight.normal,
-          ),
-        ),
-      ],
+      textAlign: alignLeft ? pw.TextAlign.left : pw.TextAlign.center,
+      style: style,
     ),
   );
 }

@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import '../models/delivery_challan.dart';
 import '../services/pref_service.dart';
+import '../utils/delivery_challan_print_mapper.dart';
 
 /// Dart bridge to Xprinter POSConnect (same SDK as Sparkle Delivery Challan Bluetooth print).
 class BluetoothPrinterService {
@@ -101,30 +102,22 @@ class BluetoothPrinterService {
   Future<({bool ok, String message})> printDeliveryChallan({
     required DeliveryChallanModel challan,
     required String companyName,
+    List<ChallanDetailsModel>? itemsOverride,
+    String? phone,
   }) async {
     final prefs = await PrefService.init();
     final clientCode = prefs.getEmployee()?.clientCode ?? challan.clientCode;
     final org = prefs.getOrganisationName() ?? companyName;
-
-    final items = challan.challanDetails.map((d) {
-      return {
-        'itemName': d.productName.isNotEmpty ? d.productName : d.designName,
-        'purity': d.purity,
-        'pcs': d.pcs > 0 ? d.pcs : (int.tryParse(d.pieces) ?? 1),
-        'grossWt': d.grossWt,
-        'stoneWt': d.totalStoneWeight.isNotEmpty ? d.totalStoneWeight : (challan.totalStoneWeight ?? '0'),
-        'netWt': d.netWt,
-        'stoneAmt': d.stoneAmt.isNotEmpty ? d.stoneAmt : d.totalStoneAmount,
-        'ratePerGram': d.ratePerGram.isNotEmpty ? d.ratePerGram : d.metalRate,
-        'wastage': d.makingPercentage.isNotEmpty ? d.makingPercentage : d.makingFixedWastage,
-        'itemAmount': d.itemAmount.isNotEmpty ? d.itemAmount : d.totalItemAmount,
-      };
-    }).toList();
+    final details = (itemsOverride != null && itemsOverride.isNotEmpty)
+        ? itemsOverride
+        : challan.challanDetails;
+    final items = mapChallanItemsForPrint(details).map((e) => e.toBluetoothMap()).toList();
+    final phoneText = (phone ?? challan.customerMobile ?? '').trim();
 
     try {
       final res = await _channel.invokeMethod<Map>('printDeliveryChallan', {
         'customerName': challan.customerName ?? '',
-        'phone': '',
+        'phone': phoneText,
         'createdDateTime': challan.createdOn ?? '',
         'totalNetAmount': challan.totalNetAmount ?? challan.totalAmount ?? '0',
         'totalAmount': challan.totalAmount ?? '0',

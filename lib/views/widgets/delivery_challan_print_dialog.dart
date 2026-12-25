@@ -1,37 +1,67 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:provider/provider.dart';
 import '../../l10n/l10n_extension.dart';
 import '../../models/delivery_challan.dart';
 import '../../services/api_service.dart';
 import '../../services/bluetooth_printer_service.dart';
 import '../../services/pref_service.dart';
 import '../../utils/bluetooth_permission_util.dart';
+import '../../viewmodels/delivery_challan_view_model.dart';
 import 'delivery_challan_pdf.dart';
+
+String _resolveChallanPhone(BuildContext context, DeliveryChallanModel challan) {
+  final fromChallan = (challan.customerMobile ?? '').trim();
+  if (fromChallan.isNotEmpty) return fromChallan;
+  try {
+    final vm = context.read<DeliveryChallanViewModel>();
+    if (vm.selectedCustomer?.id == challan.customerId) {
+      final selected = (vm.selectedCustomer?.mobile ?? '').trim();
+      if (selected.isNotEmpty) return selected;
+    }
+    for (final customer in vm.customers) {
+      if (customer.id == challan.customerId) {
+        return (customer.mobile ?? '').trim();
+      }
+    }
+  } catch (_) {}
+  return '';
+}
 
 /// Same print options as Sparkle Delivery Challan list: View PDF | Bluetooth Printer.
 Future<void> showDeliveryChallanPrintOptions({
   required BuildContext context,
   required DeliveryChallanModel challan,
+  List<ChallanDetailsModel>? itemsOverride,
 }) async {
   final prefs = await PrefService.init();
   final orgName = prefs.getOrganisationName() ?? '';
   final clientCode = prefs.getEmployee()?.clientCode ?? challan.clientCode;
-  String companyName = orgName;
-  if (clientCode.isNotEmpty && clientCode.toLowerCase() != 'ls000053') {
+  if (!context.mounted) return;
+  var printable = challan;
+  // After save, item rows are already in memory. Skip the 5k list reload.
+  if ((itemsOverride == null || itemsOverride.isEmpty) &&
+      challan.challanDetails.isEmpty) {
     try {
-      final api = ApiService(prefs);
-      final apiName = await api.getCompanyName(clientCode);
-      if (apiName != null && apiName.isNotEmpty) companyName = apiName;
+      printable = await context
+          .read<DeliveryChallanViewModel>()
+          .ensureFullChallan(challan);
     } catch (_) {}
   }
   if (!context.mounted) return;
+  final phone = _resolveChallanPhone(context, printable);
 
   await showAppDialog<void>(
     context: context,
     builder: (ctx) => _DeliveryChallanPrintDialog(
-      challan: challan,
+      challan: printable,
       orgName: orgName,
-      companyName: companyName,
+      companyName: orgName,
+      clientCode: clientCode,
+      itemsOverride: itemsOverride,
+      phone: phone,
     ),
   );
 }
@@ -40,11 +70,17 @@ class _DeliveryChallanPrintDialog extends StatefulWidget {
   final DeliveryChallanModel challan;
   final String orgName;
   final String companyName;
+  final String clientCode;
+  final List<ChallanDetailsModel>? itemsOverride;
+  final String phone;
 
   const _DeliveryChallanPrintDialog({
     required this.challan,
     required this.orgName,
     required this.companyName,
+    required this.clientCode,
+    this.itemsOverride,
+    required this.phone,
   });
 
   @override
@@ -60,6 +96,27 @@ class _DeliveryChallanPrintDialogState extends State<_DeliveryChallanPrintDialog
   bool _printerConnected = false;
   String _status = 'Not connected';
   List<Map<String, String>> _devices = [];
+  late String _companyName;
+
+  @override
+  void initState() {
+    super.initState();
+    _companyName = widget.companyName;
+    unawaited(_loadCompanyName());
+  }
+
+  Future<void> _loadCompanyName() async {
+    final clientCode = widget.clientCode;
+    if (clientCode.isEmpty || clientCode.toLowerCase() == 'ls000053') return;
+    try {
+      final prefs = await PrefService.init();
+      final apiName = await ApiService(prefs).getCompanyName(clientCode);
+      if (!mounted) return;
+      if (apiName != null && apiName.isNotEmpty) {
+        setState(() => _companyName = apiName);
+      }
+    } catch (_) {}
+  }
 
   Future<void> _onConnectBluetoothTap() async {
     final s = context.sRead;
@@ -162,7 +219,9 @@ class _DeliveryChallanPrintDialogState extends State<_DeliveryChallanPrintDialog
     try {
       final printRes = await _printer.printDeliveryChallan(
         challan: widget.challan,
-        companyName: widget.companyName.isNotEmpty ? widget.companyName : widget.orgName,
+        companyName: _companyName.isNotEmpty ? _companyName : widget.orgName,
+        itemsOverride: widget.itemsOverride,
+        phone: widget.phone,
       ).timeout(
         const Duration(seconds: 45),
         onTimeout: () => (ok: false, message: 'Print timed out'),
@@ -205,6 +264,8 @@ class _DeliveryChallanPrintDialogState extends State<_DeliveryChallanPrintDialog
                         context: context,
                         challan: widget.challan,
                         orgName: widget.orgName,
+                        itemsOverride: widget.itemsOverride,
+                        phone: widget.phone,
                       );
                     },
             ),

@@ -3,7 +3,6 @@ import 'package:rfid_flutter/utils/app_fonts.dart';
 import 'package:provider/provider.dart';
 import 'package:intl/intl.dart';
 import '../l10n/l10n_extension.dart';
-import '../utils/nav_perf.dart';
 import '../viewmodels/delivery_challan_view_model.dart';
 import '../models/delivery_challan.dart';
 import 'widgets/delivery_challan_print_dialog.dart';
@@ -19,16 +18,14 @@ class DeliveryChallanListScreen extends StatefulWidget {
 
 class _DeliveryChallanListScreenState extends State<DeliveryChallanListScreen> {
   final TextEditingController _searchController = TextEditingController();
+  final Map<String, String> _dateCache = {};
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      runAfterRouteSettled(context, () {
-        if (!mounted) return;
-        context.read<DeliveryChallanViewModel>().loadChallanList();
-      });
+      context.read<DeliveryChallanViewModel>().loadChallanList();
     });
   }
 
@@ -38,16 +35,22 @@ class _DeliveryChallanListScreenState extends State<DeliveryChallanListScreen> {
     super.dispose();
   }
 
-  void _editChallan(DeliveryChallanModel challan) {
-    context.read<DeliveryChallanViewModel>().setSelectedChallan(challan);
+  Future<void> _editChallan(DeliveryChallanModel challan) async {
+    await context.read<DeliveryChallanViewModel>().setSelectedChallan(challan);
+    if (!mounted) return;
     Navigator.pushNamed(context, '/delivery_challan');
   }
 
   String _formatDate(String? raw) {
     if (raw == null || raw.isEmpty) return '';
+    final cached = _dateCache[raw];
+    if (cached != null) return cached;
     try {
-      return DateFormat('dd-MM-yyyy').format(DateTime.parse(raw));
+      final formatted = DateFormat('dd-MM-yyyy').format(DateTime.parse(raw));
+      _dateCache[raw] = formatted;
+      return formatted;
     } catch (_) {
+      _dateCache[raw] = raw;
       return raw;
     }
   }
@@ -61,14 +64,12 @@ class _DeliveryChallanListScreenState extends State<DeliveryChallanListScreen> {
 
     final query = _searchController.text.trim().toLowerCase();
     final List<DeliveryChallanModel> filteredChallans = query.isEmpty
-        ? List.from(challans)
+        ? challans
         : challans.where((c) {
             return (c.challanNo?.toLowerCase().contains(query) ?? false) ||
                 (c.customerName?.toLowerCase().contains(query) ?? false) ||
                 (c.invoiceNo?.toLowerCase().contains(query) ?? false);
           }).toList();
-
-    filteredChallans.sort((a, b) => b.id.compareTo(a.id));
 
     return Scaffold(
       backgroundColor: Colors.white,
@@ -152,7 +153,7 @@ class _DeliveryChallanListScreenState extends State<DeliveryChallanListScreen> {
               child: isLoading && filteredChallans.isEmpty
                   ? const Center(child: CircularProgressIndicator())
                   : filteredChallans.isEmpty
-                      ? _buildEmptyState()
+                      ? _buildEmptyState(viewModel.errorMessage)
                       : _buildSpreadsheetView(filteredChallans),
             ),
           ],
@@ -161,8 +162,9 @@ class _DeliveryChallanListScreenState extends State<DeliveryChallanListScreen> {
     );
   }
 
-  Widget _buildEmptyState() {
+  Widget _buildEmptyState(String? errorMessage) {
     final s = context.s;
+    final message = (errorMessage ?? '').trim();
     return Center(
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
@@ -170,8 +172,9 @@ class _DeliveryChallanListScreenState extends State<DeliveryChallanListScreen> {
           Icon(Icons.local_shipping_outlined, size: 80, color: Colors.grey[300]),
           const SizedBox(height: 16),
           Text(
-            s.noChallansFound,
+            message.isNotEmpty ? message : s.noChallansFound,
             style: AppFonts.poppins(fontSize: 16, color: Colors.grey[600], fontWeight: FontWeight.w500),
+            textAlign: TextAlign.center,
           ),
           const SizedBox(height: 8),
           Text(
@@ -260,9 +263,13 @@ class _DeliveryChallanListScreenState extends State<DeliveryChallanListScreen> {
             listActionIcon(
               icon: Icons.print,
               onTap: () async {
+                final full = await context
+                    .read<DeliveryChallanViewModel>()
+                    .ensureFullChallan(challan);
+                if (!context.mounted) return;
                 await showDeliveryChallanPrintOptions(
                   context: context,
-                  challan: challan,
+                  challan: full,
                 );
               },
             ),

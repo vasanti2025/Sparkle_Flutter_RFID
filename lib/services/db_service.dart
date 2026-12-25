@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:sqflite/sqflite.dart';
@@ -8,6 +9,7 @@ import '../models/location_item.dart';
 
 class DbService {
   static Database? _database;
+  static Future<Database>? _opening;
   List<BulkItem>? _bulkItemsCache;
   Map<String, BulkItem>? _scanKeyIndex;
   Map<String, String>? _tidToRfidCache;
@@ -236,19 +238,114 @@ END
 
   /// Call after background sync isolate closes its DB connection.
   Future<void> resetConnection() async {
-    if (_database != null) {
+    final existing = _database;
+    _database = null;
+    if (existing != null) {
       try {
-        await _database!.close();
+        if (existing.isOpen) await existing.close();
       } catch (_) {}
-      _database = null;
     }
     invalidateBulkCache();
   }
 
   Future<Database> get database async {
-    if (_database != null) return _database!;
-    _database = await _initDatabase();
-    return _database!;
+    while (true) {
+      final existing = _database;
+      if (existing != null && existing.isOpen) return existing;
+      final pending = _opening;
+      if (pending != null) {
+        await pending;
+        continue;
+      }
+      final job = _openLiveDatabase();
+      _opening = job;
+      try {
+        return await job;
+      } finally {
+        if (identical(_opening, job)) _opening = null;
+      }
+    }
+  }
+
+  Future<Database> _openLiveDatabase() async {
+    Object? lastError;
+    for (var attempt = 0; attempt < 3; attempt++) {
+      try {
+        final opened = await _initDatabase();
+        if (!opened.isOpen) {
+          lastError = StateError('Database closed while opening');
+          continue;
+        }
+        _database = opened;
+        // Finish index repair before scan/save queries. A previous sync could
+        // leave 1 lakh rows unindexed, and those full-table scans freeze the app.
+        await _recoverAndIndexBulkItems(opened);
+        return opened;
+      } catch (error) {
+        lastError = error;
+        _database = null;
+        await Future<void>.delayed(Duration(milliseconds: 80 * (attempt + 1)));
+      }
+    }
+    throw lastError ?? StateError('Database could not be opened');
+  }
+
+  /// A crashed sync can leave stock unindexed, or an old backup table
+  /// holding the real rows. Repair that before scan/save walks the table.
+  Future<void> _recoverAndIndexBulkItems(Database db) async {
+    try {
+      if (!db.isOpen) return;
+      final bak = await db.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='bulk_items_sync_bak'",
+      );
+      if (bak.isNotEmpty) {
+        final live = Sqflite.firstIntValue(
+              await db.rawQuery('SELECT COUNT(*) FROM bulk_items'),
+            ) ??
+            0;
+        final saved = Sqflite.firstIntValue(
+              await db.rawQuery('SELECT COUNT(*) FROM bulk_items_sync_bak'),
+            ) ??
+            0;
+        if (live == 0 && saved > 0) {
+          await db.execute('DROP TABLE IF EXISTS bulk_items');
+          await db.execute('ALTER TABLE bulk_items_sync_bak RENAME TO bulk_items');
+        } else {
+          await db.execute('DROP TABLE IF EXISTS bulk_items_sync_bak');
+        }
+      }
+      const indexes = <String, String>{
+        'idx_bulk_items_epc': 'CREATE INDEX IF NOT EXISTS idx_bulk_items_epc ON bulk_items(epc)',
+        'idx_bulk_items_bulkItemId':
+            'CREATE INDEX IF NOT EXISTS idx_bulk_items_bulkItemId ON bulk_items(bulkItemId)',
+        'idx_bulk_items_itemCode':
+            'CREATE INDEX IF NOT EXISTS idx_bulk_items_itemCode ON bulk_items(itemCode)',
+        'idx_bulk_items_rfid':
+            'CREATE INDEX IF NOT EXISTS idx_bulk_items_rfid ON bulk_items(rfid)',
+        'idx_bulk_items_tid':
+            'CREATE INDEX IF NOT EXISTS idx_bulk_items_tid ON bulk_items(tid)',
+        'idx_bulk_items_category':
+            'CREATE INDEX IF NOT EXISTS idx_bulk_items_category ON bulk_items(category)',
+        'idx_bulk_items_productName':
+            'CREATE INDEX IF NOT EXISTS idx_bulk_items_productName ON bulk_items(productName)',
+        'idx_bulk_items_design':
+            'CREATE INDEX IF NOT EXISTS idx_bulk_items_design ON bulk_items(design)',
+        'idx_bulk_items_counterName':
+            'CREATE INDEX IF NOT EXISTS idx_bulk_items_counterName ON bulk_items(counterName)',
+        'idx_bulk_items_boxName':
+            'CREATE INDEX IF NOT EXISTS idx_bulk_items_boxName ON bulk_items(boxName)',
+        'idx_bulk_items_branchName':
+            'CREATE INDEX IF NOT EXISTS idx_bulk_items_branchName ON bulk_items(branchName)',
+      };
+      final existing = await db.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='bulk_items'",
+      );
+      final have = existing.map((row) => row['name']?.toString() ?? '').toSet();
+      for (final entry in indexes.entries) {
+        if (have.contains(entry.key)) continue;
+        await db.execute(entry.value);
+      }
+    } catch (_) {}
   }
 
   Future<Database> _initDatabase() async {
@@ -493,6 +590,8 @@ END
     'packetName',
     'skuId',
     'purityId',
+    'tid',
+    'box',
   ];
 
   ({String? where, List<dynamic>? args}) _verificationFilter(
@@ -546,7 +645,15 @@ END
   }
 
   List<BulkItem> _mapsToBulkItems(List<Map<String, dynamic>> maps) {
-    return maps.map(BulkItem.fromMap).toList();
+    final items = <BulkItem>[];
+    for (final map in maps) {
+      try {
+        items.add(BulkItem.fromMap(map));
+      } catch (_) {
+        // One bad row must not stop a large scan list from loading.
+      }
+    }
+    return items;
   }
 
   /// Fast count for scan display loading progress.
@@ -577,28 +684,38 @@ END
     int offset, {
     String? filterType,
     String? filterValue,
+    int? afterBulkItemId,
+    int? afterId,
   }) async {
     final db = await database;
-    String? whereString;
-    List<dynamic>? whereArgs;
+    final clauses = <String>[];
+    final args = <dynamic>[];
 
     if (filterType != null &&
         filterType.isNotEmpty &&
         filterValue != null &&
         filterValue.isNotEmpty) {
       final filter = _verificationFilter(filterType, filterValue);
-      whereString = filter.where;
-      whereArgs = filter.args;
+      if (filter.where != null) {
+        clauses.add(filter.where!);
+        if (filter.args != null) args.addAll(filter.args!);
+      }
+    }
+
+    // Keyset pages stay fast on 1 lakh rows. OFFSET walks every skipped row.
+    if (afterId != null) {
+      clauses.add('(bulkItemId > ? OR (bulkItemId = ? AND id > ?))');
+      args.addAll([afterBulkItemId ?? 0, afterBulkItemId ?? 0, afterId]);
     }
 
     final maps = await db.query(
       'bulk_items',
       columns: _scanDisplayColumns,
-      where: whereString,
-      whereArgs: whereArgs,
-      orderBy: 'bulkItemId',
+      where: clauses.isEmpty ? null : clauses.join(' AND '),
+      whereArgs: args.isEmpty ? null : args,
+      orderBy: 'bulkItemId ASC, id ASC',
       limit: limit,
-      offset: offset,
+      offset: afterId == null ? offset : null,
     );
     return _mapsToBulkItems(maps);
   }
@@ -639,9 +756,34 @@ END
   Future<List<BulkItem>> getAllBulkItems({bool forceRefresh = false}) async {
     if (!forceRefresh && _bulkItemsCache != null) return _bulkItemsCache!;
     final db = await database;
-    final List<Map<String, dynamic>> maps = await db.query('bulk_items');
-    _bulkItemsCache = maps.map((m) => BulkItem.fromMap(m)).toList();
-    return _bulkItemsCache!;
+    final all = <BulkItem>[];
+    var afterId = 0;
+    const page = 800;
+    while (true) {
+      final maps = await db.query(
+        'bulk_items',
+        where: 'id > ?',
+        whereArgs: [afterId],
+        orderBy: 'id ASC',
+        limit: page,
+      );
+      if (maps.isEmpty) break;
+      for (final map in maps) {
+        try {
+          all.add(BulkItem.fromMap(map));
+        } catch (_) {}
+      }
+      final lastId = maps.last['id'];
+      afterId = lastId is int ? lastId : int.tryParse('$lastId') ?? afterId;
+      await Future<void>.delayed(Duration.zero);
+      if (maps.length < page) break;
+    }
+    // Keep the shared cache only for modest catalogs. 1 lakh full rows
+    // in this cache is an out-of-memory crash on RFID handhelds.
+    if (all.length <= 20000) {
+      _bulkItemsCache = all;
+    }
+    return all;
   }
 
   // Clear all RFID tags
@@ -1511,6 +1653,22 @@ ORDER BY b.bulkItemId ASC, b.id ASC
       await _updateScanStatusIds(txn, matched, 1, 'Matched');
       await _updateScanStatusIds(txn, unmatched, 0, 'Unmatched');
     });
+    await Future<void>.delayed(Duration.zero);
+    invalidateBulkCache();
+  }
+
+  /// Same local save as [saveScanStatusLocally], without 1 lakh status maps.
+  Future<void> saveScanStatusIds({
+    required List<int> matched,
+    required List<int> unmatched,
+  }) async {
+    if (matched.isEmpty && unmatched.isEmpty) return;
+    final db = await database;
+    await db.transaction((txn) async {
+      await _updateScanStatusIds(txn, matched, 1, 'Matched');
+      await _updateScanStatusIds(txn, unmatched, 0, 'Unmatched');
+    });
+    await Future<void>.delayed(Duration.zero);
     invalidateBulkCache();
   }
 
@@ -1530,6 +1688,9 @@ ORDER BY b.bulkItemId ASC, b.id ASC
         'WHERE bulkItemId IN ($placeholders)',
         [isScanned, status, ...slice],
       );
+      if (i > 0 && i % 2000 == 0) {
+        await Future<void>.delayed(Duration.zero);
+      }
     }
   }
 
