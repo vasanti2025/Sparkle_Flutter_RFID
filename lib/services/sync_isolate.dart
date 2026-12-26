@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:sqflite/sqflite.dart';
 
 import '../models/bulk_item.dart';
+import '../utils/tls_error.dart';
 
 /// Background isolate entry for large labelled-stock sync (5–8L+ rows).
 ///
@@ -141,54 +142,70 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
 
     try {
       sendPort.send({'status': 'init', 'message': 'Initializing database...'});
-      db = await openDatabase(
-        dbPath,
-        onConfigure: (database) async {
-          await database.rawQuery('PRAGMA busy_timeout=30000;');
-        },
-      );
+      db = await _openSyncDatabase(dbPath);
 
       await _configureBulkInsertPragmas(db);
 
-      httpClient = HttpClient();
-      httpClient.connectionTimeout = const Duration(seconds: 120);
-      httpClient.idleTimeout = const Duration(minutes: 20);
-      httpClient.autoUncompress = true;
-      httpClient.maxConnectionsPerHost = 8;
+      HttpClientResponse? stockResponse;
+      Map<String, String> rfidByBarcode = {};
+      Object? lastConnectError;
+      for (var attempt = 0; attempt < 4; attempt++) {
+        try {
+          httpClient?.close(force: true);
+          httpClient = _createSyncHttpClient();
 
-      // Start labelled-stock POST while RFID downloads so the server can
-      // generate the big payload in parallel (socket backpressure avoids OOM).
-      final stockResponseFuture = _postStockSearch(
-        httpClient: httpClient,
-        baseUrl: baseUrl,
-        clientCode: clientCode,
-        roleId: roleId,
-        branchIds: branchIds,
-        token: token,
-      );
+          // Start labelled-stock POST while RFID downloads so the server can
+          // generate the big payload in parallel (socket backpressure avoids OOM).
+          final stockResponseFuture = _postStockSearch(
+            httpClient: httpClient,
+            baseUrl: baseUrl,
+            clientCode: clientCode,
+            roleId: roleId,
+            branchIds: branchIds,
+            token: token,
+          );
 
-      sendPort.send({'status': 'rfid', 'message': 'Syncing RFID tags...'});
-      final rfidByBarcode = await _syncRfidTagsFromServer(
-        httpClient: httpClient,
-        baseUrl: baseUrl,
-        clientCode: clientCode,
-        token: token,
-        db: db,
-      );
+          sendPort.send({'status': 'rfid', 'message': 'Syncing RFID tags...'});
+          rfidByBarcode = await _syncRfidTagsFromServer(
+            httpClient: httpClient,
+            baseUrl: baseUrl,
+            clientCode: clientCode,
+            token: token,
+            db: db,
+          );
+
+          sendPort.send({
+            'status': 'downloading',
+            'message': 'Connecting to stock API...',
+          });
+
+          stockResponse = await stockResponseFuture;
+          if (stockResponse.statusCode != 200) {
+            throw Exception(
+              'Stock API returned status: ${stockResponse.statusCode}',
+            );
+          }
+          lastConnectError = null;
+          break;
+        } catch (e) {
+          lastConnectError = e;
+          stockResponse = null;
+          if (!TlsError.isRetryable(e) || attempt == 3) rethrow;
+          sendPort.send({
+            'status': 'init',
+            'message': 'Secure connection retry ${attempt + 1}...',
+          });
+          await Future<void>.delayed(Duration(milliseconds: 900 * (attempt + 1)));
+        }
+      }
+      if (stockResponse == null) {
+        throw lastConnectError ?? Exception('Stock API connection failed');
+      }
 
       sendPort.send({'status': 'rfid', 'message': 'Loading RFID lookup...'});
       sendPort.send({'status': 'init', 'message': 'Preparing database...'});
-      await _resetBulkItemsTable(db);
-
-      sendPort.send({
-        'status': 'downloading',
-        'message': 'Connecting to stock API...',
-      });
-
-      final stockResponse = await stockResponseFuture;
-      if (stockResponse.statusCode != 200) {
-        throw Exception('Stock API returned status: ${stockResponse.statusCode}');
-      }
+      // Keep the current stock until the new download is fully saved.
+      await _backupBulkItemsTable(db);
 
       int totalCount = 0;
       int processedCount = 0;
@@ -275,6 +292,10 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
       // journal_mode change closes the Android connection. Reopen first so
       // indexes and the normal pragmas run on a live database.
       db = await _reopenAfterBulkInsert(db, dbPath);
+      // Drop the backup first. Its indexes still own names like
+      // idx_bulk_items_epc, so creating indexes before the drop is a no-op
+      // and the live table is left unindexed (full scans freeze the app).
+      await _dropBulkItemsBackup(db);
       await _createBulkSecondaryIndexes(db);
       await db.execute(_createRfidTagsSql);
       await _createRfidIndexes(db);
@@ -290,15 +311,18 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
       if (db != null) {
         try {
           db = await _reopenAfterBulkInsert(db, dbPath);
+          await _restoreBulkItemsBackup(db);
           await db.execute(_createBulkItemsSql);
-          await _createBulkSecondaryIndexes(db);
+          try {
+            await _createBulkSecondaryIndexes(db);
+          } catch (_) {}
           await db.execute(_createRfidTagsSql);
           await _createRfidIndexes(db);
         } catch (_) {}
       }
       sendPort.send({
         'status': 'error',
-        'message': e.toString().replaceFirst('Exception: ', ''),
+        'message': TlsError.friendly(e),
       });
     } finally {
       httpClient?.close(force: true);
@@ -329,19 +353,47 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
   /// already-closed object". Close our handle and open a fresh one in WAL.
   static Future<Database> _reopenAfterBulkInsert(Database db, String dbPath) async {
     try {
-      await db.rawQuery('PRAGMA locking_mode = NORMAL');
+      if (db.isOpen) await db.rawQuery('PRAGMA locking_mode = NORMAL');
     } catch (_) {}
     try {
-      await db.close();
+      if (db.isOpen) await db.close();
     } catch (_) {}
-    return openDatabase(
-      dbPath,
-      onConfigure: (database) async {
-        await database.rawQuery('PRAGMA busy_timeout=30000;');
-        await database.rawQuery('PRAGMA journal_mode=WAL;');
-        await database.rawQuery('PRAGMA synchronous=NORMAL;');
-      },
-    );
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    return _openSyncDatabase(dbPath, wal: true);
+  }
+
+  static Future<Database> _openSyncDatabase(String dbPath, {bool wal = false}) async {
+    Object? lastError;
+    for (var attempt = 0; attempt < 4; attempt++) {
+      try {
+        final opened = await openDatabase(
+          dbPath,
+          singleInstance: false,
+          onConfigure: (database) async {
+            await database.rawQuery('PRAGMA busy_timeout=30000;');
+            if (wal) {
+              await database.rawQuery('PRAGMA journal_mode=WAL;');
+              await database.rawQuery('PRAGMA synchronous=NORMAL;');
+            }
+          },
+        );
+        if (opened.isOpen) return opened;
+        lastError = StateError('Database closed while opening');
+      } catch (error) {
+        lastError = error;
+      }
+      await Future<void>.delayed(Duration(milliseconds: 100 * (attempt + 1)));
+    }
+    throw lastError ?? StateError('Sync database could not be opened');
+  }
+
+  static HttpClient _createSyncHttpClient() {
+    final client = HttpClient();
+    client.connectionTimeout = const Duration(seconds: 120);
+    client.idleTimeout = const Duration(minutes: 20);
+    client.autoUncompress = true;
+    client.maxConnectionsPerHost = 8;
+    return client;
   }
 
   static Future<HttpClientResponse> _postStockSearch({
@@ -371,9 +423,53 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
     return stockRequest.close();
   }
 
-  static Future<void> _resetBulkItemsTable(Database db) async {
-    await db.execute('DROP TABLE IF EXISTS bulk_items');
+  static const List<String> _bulkIndexNames = [
+    'idx_bulk_items_epc',
+    'idx_bulk_items_bulkItemId',
+    'idx_bulk_items_counterName',
+    'idx_bulk_items_boxName',
+    'idx_bulk_items_branchName',
+    'idx_bulk_items_category',
+    'idx_bulk_items_productName',
+    'idx_bulk_items_design',
+    'idx_bulk_items_rfid',
+    'idx_bulk_items_itemCode',
+    'idx_bulk_items_tid',
+  ];
+
+  static Future<void> _dropBulkItemIndexes(Database db) async {
+    for (final name in _bulkIndexNames) {
+      try {
+        await db.execute('DROP INDEX IF EXISTS $name');
+      } catch (_) {}
+    }
+  }
+
+  static Future<void> _backupBulkItemsTable(Database db) async {
+    await db.execute('DROP TABLE IF EXISTS bulk_items_sync_bak');
+    // Free index names before the rename so the new table can be indexed.
+    await _dropBulkItemIndexes(db);
+    try {
+      await db.execute('ALTER TABLE bulk_items RENAME TO bulk_items_sync_bak');
+    } catch (_) {}
     await db.execute(_createBulkItemsSql);
+  }
+
+  static Future<void> _dropBulkItemsBackup(Database db) async {
+    try {
+      await db.execute('DROP TABLE IF EXISTS bulk_items_sync_bak');
+    } catch (_) {}
+  }
+
+  static Future<void> _restoreBulkItemsBackup(Database db) async {
+    try {
+      final bak = await db.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='bulk_items_sync_bak'",
+      );
+      if (bak.isEmpty) return;
+      await db.execute('DROP TABLE IF EXISTS bulk_items');
+      await db.execute('ALTER TABLE bulk_items_sync_bak RENAME TO bulk_items');
+    } catch (_) {}
   }
 
   static Future<void> _resetRfidTagsTable(Database db) async {

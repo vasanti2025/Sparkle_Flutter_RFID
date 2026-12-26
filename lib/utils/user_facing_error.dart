@@ -1,4 +1,5 @@
 import 'package:dio/dio.dart';
+import 'tls_error.dart';
 
 /// Maps only true no-internet / connectivity failures to a short user message.
 /// Timeouts, HTTP/server errors, validation, and business errors are unchanged.
@@ -8,6 +9,7 @@ class UserFacingError {
       'No internet connection. Please check your internet connection.';
 
   static bool isNetwork(Object error) {
+    if (TlsError.isTls(error)) return false;
     if (error is DioException) {
       // A server response is never a "no internet" failure.
       if (error.response != null) return false;
@@ -43,6 +45,7 @@ class UserFacingError {
 
   static String of(Object error, {String? noInternetMessage}) {
     if (isNetwork(error)) return noInternetMessage ?? noInternet;
+    if (TlsError.isTls(error)) return TlsError.friendly(error);
     return error.toString();
   }
 
@@ -54,6 +57,7 @@ class UserFacingError {
     if (message == null || message.trim().isEmpty) {
       return fallback ?? '';
     }
+    if (TlsError.isTls(message)) return TlsError.friendly(message);
     return of(message, noInternetMessage: noInternetMessage);
   }
 }

@@ -40,6 +40,7 @@ class _DeliveryChallanScreenState extends State<DeliveryChallanScreen> with Barc
   StreamSubscription? _triggerSubscription;
   bool _showSuggestions = false;
   bool _showItemSuggestions = false;
+  bool _saveBusy = false;
   int _power = 30; // Default dBm reader power
   bool _isSingleScan = false;
 
@@ -1092,12 +1093,17 @@ class _DeliveryChallanScreenState extends State<DeliveryChallanScreen> with Barc
         isScanning: _rfidService.isScanning && _isSingleScan,
         isBulkScanning: _rfidService.isScanning && !_isSingleScan,
         isEditMode: isEditMode,
+        saveEnabled: !_saveBusy && !vm.isSaving && !vm.isLoading,
         onSave: () async {
+          if (_saveBusy || vm.isSaving || vm.isLoading) return;
+          _saveBusy = true;
+          if (mounted) setState(() {});
           final s = context.sRead;
           try {
             final res = isEditMode
                 ? await vm.updateDeliveryChallan()
                 : await vm.submitDeliveryChallan();
+            if (!mounted) return;
 
             if (res != null && res != false) {
               ScaffoldMessenger.of(context).showSnackBar(
@@ -1106,14 +1112,19 @@ class _DeliveryChallanScreenState extends State<DeliveryChallanScreen> with Barc
 
               // Extract response challan model for print preview
               final savedChallan = isEditMode
-                  ? vm.selectedChallan!
-                  : DeliveryChallanModel.fromJson(res as Map<String, dynamic>);
+                  ? (vm.selectedChallan ??
+                      _challanFromSaveResponse(res, vm))
+                  : _challanFromSaveResponse(res, vm);
+              // Sparkle prints the in-memory item list (DesignName), not ProductName.
+              final itemsForPrint = List<ChallanDetailsModel>.from(vm.productList);
 
               // After save: print options (PDF / Bluetooth) like Kotlin list flow.
               await showDeliveryChallanPrintOptions(
                 context: context,
                 challan: savedChallan,
+                itemsOverride: itemsForPrint.isNotEmpty ? itemsForPrint : null,
               );
+              if (!mounted) return;
 
               vm.clearChallan();
               _customerSearchCtrl.clear();
@@ -1129,11 +1140,15 @@ class _DeliveryChallanScreenState extends State<DeliveryChallanScreen> with Barc
               );
             }
           } catch (e) {
+            if (!mounted) return;
             ScaffoldMessenger.of(context).showSnackBar(SnackBar(
                 content: Text(UserFacingError.of(
               e,
               noInternetMessage: s.noInternetConnection,
             ))));
+          } finally {
+            _saveBusy = false;
+            if (mounted) setState(() {});
           }
         },
         onList: () {
@@ -1178,6 +1193,45 @@ class _DeliveryChallanScreenState extends State<DeliveryChallanScreen> with Barc
           if (mounted) setState(() {});
         },
       ),
+    );
+  }
+
+  DeliveryChallanModel _challanFromSaveResponse(
+    dynamic res,
+    DeliveryChallanViewModel vm,
+  ) {
+    try {
+      if (res is Map) {
+        var map = Map<String, dynamic>.from(res);
+        if (map['Id'] == null &&
+            map['ChallanNo'] == null &&
+            map['InvoiceNo'] == null) {
+          for (final key in ['Data', 'data', 'Result', 'result', 'Challan']) {
+            final inner = map[key];
+            if (inner is Map) {
+              map = Map<String, dynamic>.from(inner);
+              break;
+            }
+          }
+        }
+        return DeliveryChallanModel.fromJson(map);
+      }
+    } catch (_) {}
+    return DeliveryChallanModel(
+      id: 0,
+      customerId: vm.selectedCustomer?.id ?? 0,
+      vendorId: 0,
+      branchId: int.tryParse(vm.selectedBranchId) ?? 0,
+      clientCode: '',
+      challanDetails: List<ChallanDetailsModel>.from(vm.productList),
+      payments: const [],
+      customerName:
+          '${vm.selectedCustomer?.firstName ?? ''} ${vm.selectedCustomer?.lastName ?? ''}'
+              .trim(),
+      challanNo: vm.lastChallanNo.toString(),
+      invoiceNo: vm.lastChallanNo.toString(),
+      createdOn: DateTime.now().toIso8601String(),
+      qty: vm.productList.length.toString(),
     );
   }
 }

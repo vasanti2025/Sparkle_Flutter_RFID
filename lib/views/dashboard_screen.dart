@@ -59,6 +59,13 @@ class _DashboardScreenState extends State<DashboardScreen>
       RfidService().checkBluetoothAfterLogin();
       unawaited(_startWarmup());
       unawaited(_loadAppVersion());
+      unawaited(() async {
+        try {
+          await vm_hooks.loadLibrary();
+          if (!mounted) return;
+          vm_hooks.startDeliveryChallanPrefetchAfterLogin(context);
+        } catch (_) {}
+      }());
       unawaited(Future<void>.delayed(const Duration(seconds: 6), () async {
         if (!mounted) return;
         await _offerBackgroundLocationConsent();

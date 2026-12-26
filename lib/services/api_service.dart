@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:dio/dio.dart';
@@ -11,6 +12,7 @@ import 'order_payload_builder.dart';
 import 'api_logging_interceptor.dart';
 import 'pref_service.dart';
 import 'session_lifecycle.dart';
+import '../utils/tls_error.dart';
 import '../utils/user_facing_error.dart';
 
 class ClientItemCodesResult {
@@ -62,6 +64,22 @@ class ApiService {
         final status = err.response?.statusCode;
         final path = err.requestOptions.path.toLowerCase();
         final isLoginCall = path.contains('clientonboardinglogin');
+        final tlsRetry = err.requestOptions.extra['tls_retry'] as int? ?? 0;
+        final isMultipart = err.requestOptions.data is FormData;
+        if (!isMultipart &&
+            err.response == null &&
+            TlsError.isRetryable(err) &&
+            tlsRetry < 3) {
+          try {
+            await Future<void>.delayed(Duration(milliseconds: 800 * (tlsRetry + 1)));
+            final req = err.requestOptions;
+            req.extra['tls_retry'] = tlsRetry + 1;
+            final response = await _dio.fetch(req);
+            return handler.resolve(response);
+          } catch (_) {
+            // Fall through to the original error path after retries.
+          }
+        }
         if ((status == 401 || status == 403) && !isLoginCall) {
           if (err.requestOptions.extra['session_retried'] == true) {
             return handler.next(err);
@@ -87,9 +105,13 @@ class ApiService {
     ));
   }
 
-  /// Display-only: no-internet transport errors only. All other messages stay as-is.
+  /// Display-only: no-internet and TLS handshake errors. All other messages stay as-is.
   static String _keepOrNoInternet(DioException e, String original) {
-    return UserFacingError.isNetwork(e) ? UserFacingError.noInternet : original;
+    if (UserFacingError.isNetwork(e)) return UserFacingError.noInternet;
+    if (TlsError.isTls(e) || TlsError.isTls(original)) {
+      return TlsError.friendly(e.message ?? original);
+    }
+    return original;
   }
 
   Future<LoginResponse> login(LoginRequest request) async {
@@ -1125,6 +1147,33 @@ class ApiService {
     }
   }
 
+  /// Raw JSON text so the list can parse one challan at a time.
+  Future<String> getAllDeliveryChallansRaw(String clientCode, int branchId) async {
+    try {
+      final response = await _dio.post(
+        'api/Invoice/GetAllDeliveryChallan',
+        data: {
+          'ClientCode': clientCode,
+          'BranchId': branchId,
+        },
+        options: Options(
+          responseType: ResponseType.plain,
+          receiveTimeout: const Duration(minutes: 10),
+        ),
+      );
+      if (response.statusCode == 200) {
+        final data = response.data;
+        if (data == null) return '[]';
+        if (data is String) return data;
+        if (data is List || data is Map) return jsonEncode(data);
+        return data.toString();
+      }
+      return '[]';
+    } on DioException catch (e) {
+      throw Exception(_keepOrNoInternet(e, 'Failed to load delivery challans: ${e.message}'));
+    }
+  }
+
   // Get last challan number
   Future<Map<String, dynamic>?> getLastChallanNo(String clientCode, int branchId) async {
     try {
@@ -1135,8 +1184,8 @@ class ApiService {
           'BranchId': branchId,
         },
       );
-      if (response.statusCode == 200 && response.data is Map<String, dynamic>) {
-        return response.data as Map<String, dynamic>;
+      if (response.statusCode == 200 && response.data is Map) {
+        return Map<String, dynamic>.from(response.data as Map);
       }
       return null;
     } on DioException catch (e) {
@@ -1151,8 +1200,8 @@ class ApiService {
         'api/Invoice/AddDeliveryChallan',
         data: request,
       );
-      if (response.statusCode == 200 && response.data is Map<String, dynamic>) {
-        return response.data as Map<String, dynamic>;
+      if (response.statusCode == 200 && response.data is Map) {
+        return Map<String, dynamic>.from(response.data as Map);
       }
       return null;
     } on DioException catch (e) {
@@ -1167,8 +1216,8 @@ class ApiService {
         'api/Invoice/UpdateDeliveryChallan',
         data: request,
       );
-      if (response.statusCode == 200 && response.data is Map<String, dynamic>) {
-        return response.data as Map<String, dynamic>;
+      if (response.statusCode == 200 && response.data is Map) {
+        return Map<String, dynamic>.from(response.data as Map);
       }
       return null;
     } on DioException catch (e) {

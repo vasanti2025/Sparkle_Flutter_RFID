@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
 import '../models/bulk_item.dart';
@@ -6,9 +9,10 @@ import '../models/delivery_challan.dart';
 import '../models/customer_tunch.dart';
 import '../services/api_service.dart';
 import '../services/db_service.dart';
+import '../services/delivery_challan_list_cache.dart';
 import '../services/label_stock_sync_service.dart';
-import '../services/list_json_cache.dart';
 import '../services/pref_service.dart';
+import '../utils/delivery_challan_list_streamer.dart';
 
 import '../utils/tag_scan_batcher.dart';
 import '../utils/user_facing_error.dart';
@@ -32,6 +36,9 @@ class DeliveryChallanViewModel extends ChangeNotifier with LiveScanGate {
   List<DeliveryChallanModel> _challans = [];
   List<DeliveryChallanModel> get challans => _challans;
   DateTime? _lastChallanListFetchAt;
+  String? _listIdentity;
+  String? _listFetchIdentity;
+  int _listGeneration = 0;
 
   List<CustomerModel> _customers = [];
   List<CustomerModel> get customers => _customers;
@@ -58,8 +65,14 @@ class DeliveryChallanViewModel extends ChangeNotifier with LiveScanGate {
   bool _isLoading = false;
   bool get isLoading => _isLoading;
 
+  bool _isSaving = false;
+  bool get isSaving => _isSaving;
+
   bool _isListLoading = false;
   bool get isListLoading => _isListLoading;
+
+  Future<void>? _listFetchFuture;
+  Future<void>? _fullCacheWrite;
 
   String? _errorMessage;
   String? get errorMessage => _errorMessage;
@@ -128,9 +141,8 @@ class DeliveryChallanViewModel extends ChangeNotifier with LiveScanGate {
       // 3. Load branches
       _branches = await _apiService.getAllBranches(code);
 
-      // 4. Load delivery challans
-      await fetchAllChallans();
-
+      // List screen loads challans. Fetching the full nested list here
+      // crashed create/edit on large challan data.
       // 5. Fetch last challan number
       await fetchLastChallanNo();
 
@@ -151,33 +163,88 @@ class DeliveryChallanViewModel extends ChangeNotifier with LiveScanGate {
     }
   }
 
-  Future<void> loadChallanList({bool forceNetwork = false}) async {
-    final code = _prefService.getEmployee()?.clientCode ?? '';
-    final branchId = _prefService.getEmployee()?.branchNo ??
+  int _listBranchId() {
+    return _prefService.getEmployee()?.branchNo ??
         _prefService.getEmployee()?.defaultBranchId ??
         _prefService.getBranchId();
-    final cacheKey = 'delivery_challan_${code}_$branchId';
+  }
 
-    // Show memory / disk cache immediately (Sparkle DeliveryChallanListCache).
+  String _currentListIdentity() {
+    final emp = _prefService.getEmployee();
+    return '${emp?.clientCode ?? ''}|${_listBranchId()}|${emp?.id ?? 0}';
+  }
+
+  void _bindListIdentity() {
+    final identity = _currentListIdentity();
+    if (_listIdentity == identity) return;
+    final hadRows = _challans.isNotEmpty;
+    _listIdentity = identity;
+    _challans = [];
+    _lastChallanListFetchAt = null;
+    _errorMessage = null;
+    _listGeneration++;
+    if (hadRows) notifyListeners();
+  }
+
+  /// Drop previous-login list/draft so the next user never sees old challans.
+  void resetForLogout() {
+    _listGeneration++;
+    _listIdentity = null;
+    _listFetchIdentity = null;
+    _challans = [];
+    _customers = [];
+    _customerTunchList = [];
+    _dailyRates = [];
+    _branches = [];
+    _productList.clear();
+    _selectedCustomer = null;
+    _selectedChallan = null;
+    _lastChallanListFetchAt = null;
+    _lastChallanNo = 0;
+    _errorMessage = null;
+    _isLoading = false;
+    _isSaving = false;
+    _isListLoading = false;
+    DeliveryChallanListCache.instance.clearMemory();
+    notifyListeners();
+  }
+
+  /// Warm the list cache after login so Delivery Challan can open from disk.
+  Future<void> prefetchChallanList() async {
+    await loadChallanList();
+    final inFlight = _listFetchFuture;
+    if (inFlight != null) await inFlight;
+  }
+
+  Future<void> loadChallanList({bool forceNetwork = false}) async {
+    _bindListIdentity();
+    final identity = _listIdentity ?? _currentListIdentity();
+    final code = _prefService.getEmployee()?.clientCode ?? '';
+    final branchId = _listBranchId();
+
+    // Paint memory/disk rows first so the list is visible before the network round-trip.
     if (_challans.isEmpty) {
-      final mem = ListJsonCache.instance.readMemory(cacheKey);
-      if (mem != null && mem.isNotEmpty) {
-        _challans = mem
-            .whereType<Map>()
-            .map((c) => DeliveryChallanModel.fromJson(Map<String, dynamic>.from(c)))
-            .toList();
+      final memory = DeliveryChallanListCache.instance.readMemoryRows(code, branchId);
+      if (memory != null && memory.isNotEmpty) {
+        _challans = List<DeliveryChallanModel>.from(memory);
         notifyListeners();
-      } else {
-        final cached = await ListJsonCache.instance.load(cacheKey);
-        if (cached.isNotEmpty) {
-          _challans = cached
-              .whereType<Map>()
-              .map((c) => DeliveryChallanModel.fromJson(Map<String, dynamic>.from(c)))
-              .toList();
-          notifyListeners();
-        }
       }
     }
+    if (_challans.isEmpty) {
+      final cached = await DeliveryChallanListCache.instance.loadRows(code, branchId);
+      if (identity != _currentListIdentity()) return;
+      if (cached.isNotEmpty) {
+        _challans = cached;
+        notifyListeners();
+      }
+    }
+
+    unawaited(
+      DeliveryChallanListCache.instance.discardOversizedLegacyListCache(
+        code,
+        branchId,
+      ),
+    );
 
     if (!forceNetwork &&
         _challans.isNotEmpty &&
@@ -194,49 +261,271 @@ class DeliveryChallanViewModel extends ChangeNotifier with LiveScanGate {
     }
 
     try {
-      await fetchAllChallans(cacheKey: cacheKey);
-      _lastChallanListFetchAt = DateTime.now();
+      if (hasCached && !forceNetwork) {
+        unawaited(fetchAllChallans());
+        return;
+      }
+      await fetchAllChallans();
+      if (identity == _currentListIdentity()) {
+        _lastChallanListFetchAt = DateTime.now();
+      }
     } finally {
+      if (!hasCached || forceNetwork) {
+        _isListLoading = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  // Reload challans only. Parse one object at a time and keep list rows light.
+  Future<void> fetchAllChallans({String? cacheKey}) {
+    final identity = _currentListIdentity();
+    final inFlight = _listFetchFuture;
+    if (inFlight != null && _listFetchIdentity == identity) return inFlight;
+    final future = _fetchAllChallansImpl();
+    _listFetchIdentity = identity;
+    _listFetchFuture = future.whenComplete(() {
+      if (identical(_listFetchFuture, future)) {
+        _listFetchFuture = null;
+        _listFetchIdentity = null;
+      }
+    });
+    return _listFetchFuture!;
+  }
+
+  Future<void> _fetchAllChallansImpl() async {
+    final generation = _listGeneration;
+    final identity = _currentListIdentity();
+    try {
+      final code = _prefService.getEmployee()?.clientCode ?? '';
+      final branchId = _listBranchId();
+      final localBeforeFetch = List<DeliveryChallanModel>.from(_challans);
+      final raw = await _apiService.getAllDeliveryChallansRaw(code, branchId);
+      if (generation != _listGeneration || identity != _currentListIdentity()) {
+        return;
+      }
+      final parsed = await DeliveryChallanListStreamer.parseListRows(raw);
+      if (generation != _listGeneration || identity != _currentListIdentity()) {
+        return;
+      }
+      if (parsed.rows.isEmpty &&
+          raw.trim().isNotEmpty &&
+          raw.trim() != '[]' &&
+          raw.trim() != '{}') {
+        if (_challans.isEmpty) {
+          _errorMessage = 'Failed to load delivery challans';
+        }
+        notifyListeners();
+        return;
+      }
+      final fetchedIds = parsed.rows.map((row) => row.id).toSet();
+      var maxFetchedId = 0;
+      for (final row in parsed.rows) {
+        if (row.id > maxFetchedId) maxFetchedId = row.id;
+      }
+      final merged = List<DeliveryChallanModel>.from(parsed.rows);
+      for (final local in localBeforeFetch) {
+        if (local.id > maxFetchedId && !fetchedIds.contains(local.id)) {
+          merged.add(local);
+        }
+      }
+      merged.sort((a, b) => b.id.compareTo(a.id));
+      _challans = merged;
+      _lastChallanListFetchAt = DateTime.now();
+      _isListLoading = false;
+      notifyListeners();
+      unawaited(DeliveryChallanListCache.instance.saveRows(code, branchId, merged));
+      _fullCacheWrite = DeliveryChallanListCache.instance.saveRawJsonBatch(
+        code,
+        branchId,
+        parsed.raw,
+      );
+      final write = _fullCacheWrite;
+      if (write != null) unawaited(write);
+    } catch (e) {
+      if (generation != _listGeneration || identity != _currentListIdentity()) {
+        return;
+      }
+      if (_challans.isEmpty) {
+        _errorMessage = UserFacingError.of(e);
+      }
+    }
+    if (generation == _listGeneration && identity == _currentListIdentity()) {
       _isListLoading = false;
       notifyListeners();
     }
   }
 
-  // Reload challans only
-  Future<void> fetchAllChallans({String? cacheKey}) async {
-    try {
-      final code = _prefService.getEmployee()?.clientCode ?? '';
-      final branchId = _prefService.getEmployee()?.branchNo ??
-          _prefService.getEmployee()?.defaultBranchId ??
-          _prefService.getBranchId();
-      final key = cacheKey ?? 'delivery_challan_${code}_$branchId';
-      final rawChallans = await _apiService.getAllDeliveryChallans(code, branchId);
-      _challans = rawChallans
-          .whereType<Map>()
-          .map((c) => DeliveryChallanModel.fromJson(Map<String, dynamic>.from(c)))
-          .toList();
-      await ListJsonCache.instance.save(key, rawChallans);
-    } catch (e) {
-      if (_challans.isEmpty) {
-        _errorMessage = UserFacingError.of(e);
-      }
+  /// Full challan for edit / PDF / Bluetooth. List rows do not keep item details.
+  Future<DeliveryChallanModel> ensureFullChallan(DeliveryChallanModel challan) async {
+    if (challan.challanDetails.isNotEmpty) return challan;
+    final code = _prefService.getEmployee()?.clientCode ?? challan.clientCode;
+    final branchId = _listBranchId();
+    final pendingWrite = _fullCacheWrite;
+    if (pendingWrite != null) {
+      await pendingWrite;
     }
-    notifyListeners();
+    var full = await DeliveryChallanListCache.instance.loadFullById(
+      code,
+      branchId,
+      challan.id,
+    );
+    if (full != null && full.challanDetails.isNotEmpty) return full;
+    await fetchAllChallans();
+    final writeAfterFetch = _fullCacheWrite;
+    if (writeAfterFetch != null) {
+      await writeAfterFetch;
+    }
+    full = await DeliveryChallanListCache.instance.loadFullById(
+      code,
+      branchId,
+      challan.id,
+    );
+    return full ?? challan;
+  }
+
+  int _maxChallanNoFromList() {
+    var maxNo = _lastChallanNo;
+    for (final challan in _challans) {
+      final raw = (challan.challanNo ?? challan.invoiceNo ?? '').trim();
+      final digits = raw.replaceAll(RegExp(r'[^0-9]'), '');
+      final n = int.tryParse(digits) ?? 0;
+      if (n > maxNo) maxNo = n;
+    }
+    return maxNo;
+  }
+
+  Map<String, dynamic> _unwrapSaveMap(Map response) {
+    if (response['Id'] != null ||
+        response['ChallanNo'] != null ||
+        response['InvoiceNo'] != null) {
+      return Map<String, dynamic>.from(response);
+    }
+    for (final key in ['Data', 'data', 'Result', 'result', 'Challan']) {
+      final inner = response[key];
+      if (inner is Map) return Map<String, dynamic>.from(inner);
+    }
+    return Map<String, dynamic>.from(response);
+  }
+
+  Future<void> _applySavedChallanLocally(Map<String, dynamic> response) async {
+    _bindListIdentity();
+    final map = _unwrapSaveMap(response);
+    DeliveryChallanModel row;
+    try {
+      row = DeliveryChallanModel.fromListJson(map);
+    } catch (_) {
+      row = DeliveryChallanModel(
+        id: int.tryParse(map['Id']?.toString() ?? '') ?? 0,
+        customerId: _selectedCustomer?.id ?? 0,
+        vendorId: 0,
+        branchId: int.tryParse(_selectedBranchId) ?? _listBranchId(),
+        clientCode: _prefService.getEmployee()?.clientCode ?? '',
+        challanDetails: const [],
+        payments: const [],
+        challanNo: map['ChallanNo']?.toString() ?? map['InvoiceNo']?.toString(),
+        invoiceNo: map['InvoiceNo']?.toString(),
+        customerName:
+            '${_selectedCustomer?.firstName ?? ''} ${_selectedCustomer?.lastName ?? ''}'
+                .trim(),
+        qty: _productList.length.toString(),
+        createdOn: DateTime.now().toIso8601String(),
+      );
+    }
+    if ((row.customerName ?? '').trim().isEmpty ||
+        (row.challanNo ?? '').trim().isEmpty) {
+      row = DeliveryChallanModel(
+        id: row.id,
+        createdOn: row.createdOn ?? DateTime.now().toIso8601String(),
+        lastUpdated: row.lastUpdated,
+        statusType: row.statusType,
+        customerId: row.customerId == 0 ? (_selectedCustomer?.id ?? 0) : row.customerId,
+        vendorId: row.vendorId,
+        branchId: row.branchId == 0
+            ? (int.tryParse(_selectedBranchId) ?? _listBranchId())
+            : row.branchId,
+        totalAmount: row.totalAmount,
+        paymentMode: row.paymentMode,
+        qty: row.qty ?? _productList.length.toString(),
+        gst: row.gst,
+        grossWt: row.grossWt,
+        netWt: row.netWt,
+        stoneWt: row.stoneWt,
+        totalNetAmount: row.totalNetAmount,
+        totalGSTAmount: row.totalGSTAmount,
+        totalFineMetal: row.totalFineMetal,
+        totalStoneWeight: row.totalStoneWeight,
+        totalDiamondWeight: row.totalDiamondWeight,
+        clientCode: row.clientCode.isNotEmpty
+            ? row.clientCode
+            : (_prefService.getEmployee()?.clientCode ?? ''),
+        challanNo: (row.challanNo ?? '').trim().isNotEmpty
+            ? row.challanNo
+            : (row.invoiceNo ?? _lastChallanNo.toString()),
+        invoiceNo: row.invoiceNo,
+        challanDetails: const [],
+        payments: const [],
+        customerName: (row.customerName ?? '').trim().isNotEmpty
+            ? row.customerName
+            : '${_selectedCustomer?.firstName ?? ''} ${_selectedCustomer?.lastName ?? ''}'
+                .trim(),
+        customerMobile: row.customerMobile,
+      );
+    }
+
+    final next = <DeliveryChallanModel>[row];
+    for (final existing in _challans) {
+      if (row.id != 0 && existing.id == row.id) continue;
+      next.add(existing);
+    }
+    next.sort((a, b) => b.id.compareTo(a.id));
+    _challans = next;
+
+    final code = _prefService.getEmployee()?.clientCode ?? '';
+    final branchId = _listBranchId();
+    DeliveryChallanListCache.instance.putMemoryRows(code, branchId, _challans);
+    unawaited(DeliveryChallanListCache.instance.saveRows(code, branchId, _challans));
+    if (row.id != 0) {
+      final fullMap = Map<String, dynamic>.from(map);
+      if (fullMap['ChallanDetails'] is! List ||
+          (fullMap['ChallanDetails'] as List).isEmpty) {
+        fullMap['ChallanDetails'] =
+            _productList.map((item) => item.toJson()).toList();
+      }
+      unawaited(
+        DeliveryChallanListCache.instance.saveRawJsonById(
+          code,
+          branchId,
+          row.id,
+          jsonEncode(fullMap),
+        ),
+      );
+    }
   }
 
   // Fetch last challan number
-  Future<void> fetchLastChallanNo() async {
+  Future<bool> fetchLastChallanNo() async {
+    var fetched = false;
     try {
       final code = _prefService.getEmployee()?.clientCode ?? '';
-      final branchId = _prefService.getEmployee()?.branchNo ?? 0;
+      final branchId = _listBranchId();
       final res = await _apiService.getLastChallanNo(code, branchId);
       if (res != null) {
-        _lastChallanNo = res['LastChallanNo'] as int? ?? 0;
+        final rawNo = res['LastChallanNo'];
+        _lastChallanNo = rawNo is int
+            ? rawNo
+            : int.tryParse(rawNo?.toString() ?? '') ?? _lastChallanNo;
+        fetched = true;
       }
-    } catch (e) {
-      _lastChallanNo = 0;
+    } catch (_) {
+      // Keep the previous number. Resetting to 0 reused InvoiceNo 1.
+    }
+    if (_lastChallanNo <= 0) {
+      final fromList = _maxChallanNoFromList();
+      if (fromList > 0) _lastChallanNo = fromList;
     }
     notifyListeners();
+    return fetched;
   }
 
   // Set selected customer
@@ -246,22 +535,24 @@ class DeliveryChallanViewModel extends ChangeNotifier with LiveScanGate {
   }
 
   // Set selected challan for editing
-  void setSelectedChallan(DeliveryChallanModel? challan) {
-    _selectedChallan = challan;
-    if (challan != null) {
+  Future<void> setSelectedChallan(DeliveryChallanModel? challan) async {
+    final selected =
+        challan == null ? null : await ensureFullChallan(challan);
+    _selectedChallan = selected;
+    if (selected != null) {
       _productList.clear();
-      _productList.addAll(challan.challanDetails);
+      _productList.addAll(selected.challanDetails);
       // Try to find customer
       _selectedCustomer = _customers.firstWhere(
-        (c) => c.id == challan.customerId,
+        (c) => c.id == selected.customerId,
         orElse: () => CustomerModel(
-          id: challan.customerId,
-          firstName: challan.customerName ?? '',
+          id: selected.customerId,
+          firstName: selected.customerName ?? '',
           lastName: '',
-          clientCode: challan.clientCode,
+          clientCode: selected.clientCode,
         ),
       );
-      _isGstChecked = challan.gstApplied?.toUpperCase() == 'TRUE';
+      _isGstChecked = selected.gstApplied?.toUpperCase() == 'TRUE';
     } else {
       clearChallan();
     }
@@ -691,6 +982,7 @@ class DeliveryChallanViewModel extends ChangeNotifier with LiveScanGate {
 
   // Save new delivery challan
   Future<Map<String, dynamic>?> submitDeliveryChallan() async {
+    if (_isSaving) return null;
     if (_selectedCustomer == null) {
       _errorMessage = 'Please select a customer';
       notifyListeners();
@@ -702,6 +994,7 @@ class DeliveryChallanViewModel extends ChangeNotifier with LiveScanGate {
       return null;
     }
 
+    _isSaving = true;
     _isLoading = true;
     _errorMessage = null;
     notifyListeners();
@@ -712,7 +1005,14 @@ class DeliveryChallanViewModel extends ChangeNotifier with LiveScanGate {
       final branchId = employee?.branchNo ?? 1;
 
       // 1. Fetch latest lastChallanNo to avoid conflicts
-      await fetchLastChallanNo();
+      final fetchedLastNo = await fetchLastChallanNo();
+      if (!fetchedLastNo && _lastChallanNo <= 0 && _challans.isEmpty) {
+        _errorMessage = 'Failed to fetch last challan number';
+        return null;
+      }
+      if (_lastChallanNo <= 0) {
+        _lastChallanNo = _maxChallanNoFromList();
+      }
       final nextChallanNo = _lastChallanNo + 1;
 
       final double baseTotal = getBaseTotal();
@@ -802,32 +1102,37 @@ class DeliveryChallanViewModel extends ChangeNotifier with LiveScanGate {
 
       final response = await _apiService.addDeliveryChallan(payload);
       if (response != null) {
-        await LabelStockSyncService.afterStockOut(
-          prefService: _prefService,
-          dbService: _dbService,
-          labelledStockIds: _productList.map((e) => e.labelledStockId),
-          itemCodes: _productList.map((e) => e.itemCode),
-          rfids: _productList.map((e) => e.rfidCode),
-          tids: _productList.map((e) => e.tid),
-        );
-        await fetchAllChallans();
-        _isLoading = false;
-        notifyListeners();
+        try {
+          await LabelStockSyncService.afterStockOut(
+            prefService: _prefService,
+            dbService: _dbService,
+            labelledStockIds: _productList.map((e) => e.labelledStockId),
+            itemCodes: _productList.map((e) => e.itemCode),
+            rfids: _productList.map((e) => e.rfidCode),
+            tids: _productList.map((e) => e.tid),
+          );
+        } catch (e) {
+          debugPrint('Delivery challan stock sync after save: $e');
+        }
+        await _applySavedChallanLocally(response);
+        _lastChallanNo = nextChallanNo;
+        unawaited(fetchAllChallans());
         return response;
       }
-      _isLoading = false;
-      notifyListeners();
       return null;
     } catch (e) {
-      _isLoading = false;
       _errorMessage = UserFacingError.of(e);
-      notifyListeners();
       return null;
+    } finally {
+      _isSaving = false;
+      _isLoading = false;
+      notifyListeners();
     }
   }
 
   // Update existing delivery challan
   Future<bool> updateDeliveryChallan() async {
+    if (_isSaving) return false;
     if (_selectedChallan == null) {
       _errorMessage = 'No active challan to update';
       notifyListeners();
@@ -844,6 +1149,7 @@ class DeliveryChallanViewModel extends ChangeNotifier with LiveScanGate {
       return false;
     }
 
+    _isSaving = true;
     _isLoading = true;
     _errorMessage = null;
     notifyListeners();
@@ -948,19 +1254,18 @@ class DeliveryChallanViewModel extends ChangeNotifier with LiveScanGate {
 
       final response = await _apiService.updateDeliveryChallan(payload);
       if (response != null) {
-        await fetchAllChallans();
-        _isLoading = false;
-        notifyListeners();
+        await _applySavedChallanLocally(response);
+        unawaited(fetchAllChallans());
         return true;
       }
-      _isLoading = false;
-      notifyListeners();
       return false;
     } catch (e) {
-      _isLoading = false;
       _errorMessage = UserFacingError.of(e);
-      notifyListeners();
       return false;
+    } finally {
+      _isSaving = false;
+      _isLoading = false;
+      notifyListeners();
     }
   }
 }

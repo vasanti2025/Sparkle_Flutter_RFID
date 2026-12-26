@@ -1,3 +1,34 @@
+int _challanInt(dynamic value, [int fallback = 0]) {
+  if (value == null) return fallback;
+  if (value is int) return value;
+  if (value is num) return value.toInt();
+  return int.tryParse(value.toString().trim()) ?? fallback;
+}
+
+int? _challanIntOrNull(dynamic value) {
+  if (value == null) return null;
+  if (value is int) return value;
+  if (value is num) return value.toInt();
+  return int.tryParse(value.toString().trim());
+}
+
+Map<String, dynamic>? _challanMap(dynamic value) {
+  if (value is Map<String, dynamic>) return value;
+  if (value is Map) return Map<String, dynamic>.from(value);
+  return null;
+}
+
+String? _challanStr(dynamic value) => value?.toString();
+
+bool? _challanBool(dynamic value) {
+  if (value == null) return null;
+  if (value is bool) return value;
+  final text = value.toString().trim().toLowerCase();
+  if (text == 'true' || text == '1') return true;
+  if (text == 'false' || text == '0') return false;
+  return null;
+}
+
 class DeliveryChallanModel {
   final int id;
   final String? createdOn;
@@ -78,6 +109,7 @@ class DeliveryChallanModel {
   final List<ChallanDetailsModel> challanDetails;
   final List<PaymentModel> payments;
   final String? customerName;
+  final String? customerMobile;
 
   DeliveryChallanModel({
     required this.id,
@@ -159,31 +191,68 @@ class DeliveryChallanModel {
     required this.challanDetails,
     required this.payments,
     this.customerName,
+    this.customerMobile,
   });
 
-  factory DeliveryChallanModel.fromJson(Map<String, dynamic> json) {
-    var detailsList = json['ChallanDetails'] as List? ?? [];
-    var details = detailsList.map((d) => ChallanDetailsModel.fromJson(d as Map<String, dynamic>)).toList();
+  /// List row only. Nested item graphs stay on disk until edit or print.
+  factory DeliveryChallanModel.fromListJson(Map<String, dynamic> json) {
+    return DeliveryChallanModel.fromJson(json, includeDetails: false);
+  }
 
-    var pmtsList = json['Payments'] as List? ?? [];
-    var pmts = pmtsList.map((p) => PaymentModel.fromJson(p as Map<String, dynamic>)).toList();
+  factory DeliveryChallanModel.fromJson(
+    Map<String, dynamic> json, {
+    bool includeDetails = true,
+  }) {
+    final details = <ChallanDetailsModel>[];
+    if (includeDetails) {
+      final detailsList = json['ChallanDetails'];
+      if (detailsList is List) {
+        for (final raw in detailsList) {
+          final map = _challanMap(raw);
+          if (map == null) continue;
+          try {
+            details.add(ChallanDetailsModel.fromJson(map));
+          } catch (_) {}
+        }
+      }
+    }
+
+    final pmts = <PaymentModel>[];
+    if (includeDetails) {
+      final pmtsList = json['Payments'];
+      if (pmtsList is List) {
+        for (final raw in pmtsList) {
+          final map = _challanMap(raw);
+          if (map == null) continue;
+          try {
+            pmts.add(PaymentModel.fromJson(map));
+          } catch (_) {}
+        }
+      }
+    }
+
+    final customerMap = _challanMap(json['customer'] ?? json['Customer']);
+    final nestedCustomerName = customerMap == null
+        ? ''
+        : '${customerMap['FirstName'] ?? ''} ${customerMap['LastName'] ?? ''}'.trim();
+    final topCustomerName = json['CustomerName']?.toString();
 
     return DeliveryChallanModel(
-      id: json['Id'] as int? ?? 0,
-      createdOn: json['CreatedOn'] as String?,
-      lastUpdated: json['LastUpdated'] as String?,
-      statusType: json['StatusType'] as bool?,
-      customerId: json['CustomerId'] as int? ?? 0,
-      vendorId: json['VendorId'] as int? ?? 0,
-      branchId: json['BranchId'] as int? ?? 0,
+      id: _challanInt(json['Id']),
+      createdOn: json['CreatedOn']?.toString(),
+      lastUpdated: json['LastUpdated']?.toString(),
+      statusType: _challanBool(json['StatusType']),
+      customerId: _challanInt(json['CustomerId']),
+      vendorId: _challanInt(json['VendorId']),
+      branchId: _challanInt(json['BranchId']),
       totalAmount: json['TotalAmount']?.toString(),
-      paymentMode: json['PaymentMode'] as String?,
+      paymentMode: _challanStr(json['PaymentMode']),
       offer: json['Offer']?.toString(),
       qty: json['Qty']?.toString(),
       gst: json['GST']?.toString(),
       receivedAmount: json['ReceivedAmount']?.toString(),
-      challanStatus: json['ChallanStatus'] as String?,
-      visibility: json['Visibility'] as String?,
+      challanStatus: _challanStr(json['ChallanStatus']),
+      visibility: _challanStr(json['Visibility']),
       mrp: json['MRP']?.toString(),
       grossWt: json['GrossWt']?.toString(),
       netWt: json['NetWt']?.toString(),
@@ -191,7 +260,7 @@ class DeliveryChallanModel {
       totalNetAmount: json['TotalNetAmount']?.toString(),
       totalGSTAmount: json['TotalGSTAmount']?.toString(),
       totalPurchaseAmount: json['TotalPurchaseAmount']?.toString(),
-      purchaseStatus: json['PurchaseStatus'] as String?,
+      purchaseStatus: _challanStr(json['PurchaseStatus']),
       gstApplied: json['GSTApplied']?.toString(),
       discount: json['Discount']?.toString(),
       totalBalanceMetal: json['TotalBalanceMetal']?.toString(),
@@ -199,16 +268,16 @@ class DeliveryChallanModel {
       totalFineMetal: json['TotalFineMetal']?.toString(),
       courierCharge: json['CourierCharge']?.toString(),
       tds: json['TDS']?.toString(),
-      urdNo: json['URDNo'] as String?,
+      urdNo: _challanStr(json['URDNo']),
       gstCheckboxConfirm: json['gstCheckboxConfirm']?.toString(),
       additionTaxApplied: json['AdditionTaxApplied']?.toString(),
-      categoryId: json['CategoryId'] as int?,
-      invoiceNo: json['InvoiceNo'] as String?,
-      deliveryAddress: json['DeliveryAddress'] as String?,
-      billType: json['BillType'] as String?,
+      categoryId: _challanIntOrNull(json['CategoryId']),
+      invoiceNo: json['InvoiceNo']?.toString(),
+      deliveryAddress: _challanStr(json['DeliveryAddress']),
+      billType: _challanStr(json['BillType']),
       urdPurchaseAmt: json['UrdPurchaseAmt']?.toString(),
-      billedBy: json['BilledBy'] as String?,
-      soldBy: json['SoldBy'] as String?,
+      billedBy: _challanStr(json['BilledBy']),
+      soldBy: _challanStr(json['SoldBy']),
       totalAdvanceAmount: json['TotalAdvanceAmount']?.toString(),
       totalAdvancePaid: json['TotalAdvancePaid']?.toString(),
       creditSilver: json['CreditSilver']?.toString(),
@@ -221,17 +290,17 @@ class DeliveryChallanModel {
       totalSaleSilver: json['TotalSaleSilver']?.toString(),
       totalSaleUrdGold: json['TotalSaleUrdGold']?.toString(),
       totalSaleUrdSilver: json['TotalSaleUrdSilver']?.toString(),
-      saleType: json['SaleType'] as String?,
-      financialYear: json['FinancialYear'] as String?,
-      baseCurrency: json['BaseCurrency'] as String?,
+      saleType: _challanStr(json['SaleType']),
+      financialYear: _challanStr(json['FinancialYear']),
+      baseCurrency: _challanStr(json['BaseCurrency']),
       totalStoneWeight: json['TotalStoneWeight']?.toString(),
       totalStoneAmount: json['TotalStoneAmount']?.toString(),
       totalStonePieces: json['TotalStonePieces']?.toString(),
       totalDiamondWeight: json['TotalDiamondWeight']?.toString(),
       totalDiamondPieces: json['TotalDiamondPieces']?.toString(),
       totalDiamondAmount: json['TotalDiamondAmount']?.toString(),
-      clientCode: json['ClientCode'] as String? ?? '',
-      challanNo: json['ChallanNo'] as String?,
+      clientCode: json['ClientCode']?.toString() ?? '',
+      challanNo: json['ChallanNo']?.toString(),
       invoiceCount: json['InvoiceCount']?.toString(),
       fineSilver: json['FineSilver']?.toString(),
       fineGold: json['FineGold']?.toString(),
@@ -241,13 +310,16 @@ class DeliveryChallanModel {
       totalPaidAmount: json['TotalPaidAmount']?.toString(),
       urdWt: json['UrdWt']?.toString(),
       urdAmt: json['URDAmt']?.toString() ?? json['UrdAmt']?.toString(),
-      transactionAmtType: json['TransactionAmtType'] as String?,
-      transactionMetalType: json['TransactionMetalType'] as String?,
-      description: json['Description'] as String?,
-      metalType: json['MetalType'] as String?,
+      transactionAmtType: _challanStr(json['TransactionAmtType']),
+      transactionMetalType: _challanStr(json['TransactionMetalType']),
+      description: _challanStr(json['Description']),
+      metalType: _challanStr(json['MetalType']),
       challanDetails: details,
       payments: pmts,
-      customerName: json['CustomerName'] as String?,
+      customerName: (topCustomerName != null && topCustomerName.trim().isNotEmpty)
+          ? topCustomerName
+          : (nestedCustomerName.isNotEmpty ? nestedCustomerName : topCustomerName),
+      customerMobile: customerMap?['Mobile']?.toString() ?? json['Mobile']?.toString(),
     );
   }
 
@@ -332,6 +404,7 @@ class DeliveryChallanModel {
       'ChallanDetails': challanDetails.map((x) => x.toJson()).toList(),
       'Payments': payments.map((x) => x.toJson()).toList(),
       'CustomerName': customerName,
+      'Mobile': customerMobile,
     };
   }
 }
@@ -557,18 +630,18 @@ class ChallanDetailsModel {
 
   factory ChallanDetailsModel.fromJson(Map<String, dynamic> json) {
     return ChallanDetailsModel(
-      challanId: json['ChallanId'] as int? ?? 0,
+      challanId: _challanInt(json['ChallanId']),
       mrp: json['MRP']?.toString() ?? '0.0',
-      categoryName: json['CategoryName'] as String? ?? '',
-      challanStatus: json['ChallanStatus'] as String? ?? '',
-      productName: json['ProductName'] as String? ?? '',
+      categoryName: json['CategoryName']?.toString() ?? '',
+      challanStatus: json['ChallanStatus']?.toString() ?? '',
+      productName: json['ProductName']?.toString() ?? '',
       quantity: json['Quantity']?.toString() ?? '0',
       hsnCode: json['HSNCode'] as String? ?? '',
-      itemCode: json['ItemCode'] as String? ?? '',
+      itemCode: json['ItemCode']?.toString() ?? '',
       grossWt: json['GrossWt']?.toString() ?? '0.0',
       netWt: json['NetWt']?.toString() ?? '0.0',
-      productId: json['ProductId'] as int? ?? 0,
-      customerId: json['CustomerId'] as int? ?? 0,
+      productId: _challanInt(json['ProductId']),
+      customerId: _challanInt(json['CustomerId']),
       metalRate: json['MetalRate']?.toString() ?? '0.0',
       makingCharg: json['MakingCharg']?.toString() ?? '0.0',
       price: json['Price']?.toString() ?? '0.0',
@@ -596,15 +669,15 @@ class ChallanDetailsModel {
       cuttingGrossWt: json['CuttingGrossWt']?.toString() ?? '0.0',
       cuttingNetWt: json['CuttingNetWt']?.toString() ?? '0.0',
       baseCurrency: json['BaseCurrency'] as String? ?? '',
-      categoryId: json['CategoryId'] as int? ?? 0,
-      purityId: json['PurityId'] as int? ?? 0,
+      categoryId: _challanInt(json['CategoryId']),
+      purityId: _challanInt(json['PurityId']),
       totalStoneWeight: json['TotalStoneWeight']?.toString() ?? '0.0',
       totalStoneAmount: json['TotalStoneAmount']?.toString() ?? '0.0',
       totalStonePieces: json['TotalStonePieces']?.toString() ?? '0',
       totalDiamondWeight: json['TotalDiamondWeight']?.toString() ?? '0.0',
       totalDiamondPieces: json['TotalDiamondPieces']?.toString() ?? '0',
       totalDiamondAmount: json['TotalDiamondAmount']?.toString() ?? '0.0',
-      skuId: json['SKUId'] as int? ?? 0,
+      skuId: _challanInt(json['SKUId']),
       sku: json['SKU'] as String? ?? '',
       fineWastageWt: json['FineWastageWt']?.toString() ?? '0.0',
       totalItemAmount: json['TotalItemAmount']?.toString() ?? '0.0',
@@ -630,13 +703,13 @@ class ChallanDetailsModel {
       netAmount: json['NetAmount']?.toString() ?? '0.0',
       gstAmount: json['GSTAmount']?.toString() ?? '0.0',
       totalAmount: json['TotalAmount']?.toString() ?? '0.0',
-      purity: json['Purity'] as String? ?? '',
-      designName: json['DesignName'] as String? ?? '',
-      companyId: json['CompanyId'] as int? ?? 0,
-      branchId: json['BranchId'] as int? ?? 0,
-      counterId: json['CounterId'] as int? ?? 0,
-      employeeId: json['EmployeeId'] as int? ?? 0,
-      labelledStockId: json['LabelledStockId'] as int? ?? 0,
+      purity: json['Purity']?.toString() ?? '',
+      designName: json['DesignName']?.toString() ?? json['designName']?.toString() ?? '',
+      companyId: _challanInt(json['CompanyId']),
+      branchId: _challanInt(json['BranchId']),
+      counterId: _challanInt(json['CounterId']),
+      employeeId: _challanInt(json['EmployeeId']),
+      labelledStockId: _challanInt(json['LabelledStockId']),
       fineSilver: json['FineSilver']?.toString() ?? '0.0',
       fineGold: json['FineGold']?.toString() ?? '0.0',
       debitSilver: json['DebitSilver']?.toString() ?? '0.0',
@@ -646,16 +719,16 @@ class ChallanDetailsModel {
       convertAmt: json['ConvertAmt']?.toString() ?? '0.0',
       pieces: json['Pieces']?.toString() ?? '1',
       stoneLessPercent: json['StoneLessPercent']?.toString() ?? '0.0',
-      designId: json['DesignId'] as int? ?? 0,
-      packetId: json['PacketId'] as int? ?? 0,
-      rfidCode: json['RFIDCode'] as String? ?? '',
+      designId: _challanInt(json['DesignId']),
+      packetId: _challanInt(json['PacketId']),
+      rfidCode: json['RFIDCode']?.toString() ?? '',
       image: json['Image'] as String? ?? '',
       diamondWt: json['DiamondWt']?.toString() ?? '',
       stoneAmt: json['StoneAmt']?.toString() ?? '',
       diamondAmt: json['DiamondAmt']?.toString() ?? '',
       finePer: json['FinePer']?.toString() ?? '',
       fineWt: json['FineWt']?.toString() ?? '',
-      qty: json['qty'] as int? ?? 0,
+      qty: _challanInt(json['qty']),
       tid: json['tid'] as String? ?? '',
       totayRate: json['totayRate']?.toString() ?? '',
       makingPercent: json['makingPercent']?.toString() ?? '',
@@ -663,7 +736,7 @@ class ChallanDetailsModel {
       fixWastage: json['fixWastage']?.toString() ?? '',
       tidNumber: json['TIDNumber'] as String? ?? '',
       customerName: json['CustomerName'] as String? ?? '',
-      pcs: json['Pcs'] as int? ?? 0,
+      pcs: _challanInt(json['Pcs']),
     );
   }
 
@@ -1013,7 +1086,7 @@ class PaymentModel {
 
   factory PaymentModel.fromJson(Map<String, dynamic> json) {
     return PaymentModel(
-      id: json['Id'] as int?,
+      id: _challanIntOrNull(json['Id']),
       mode: json['Mode'] as String?,
       amount: json['Amount']?.toString(),
     );
