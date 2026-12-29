@@ -1,5 +1,5 @@
 # Uncomment this line to define a global platform for your project
-platform :ios, '15.0'
+platform :ios, '15.5'
 
 # CocoaPods analytics sends network stats synchronously affecting flutter build latency.
 ENV['COCOAPODS_DISABLE_STATS'] = 'true'
@@ -26,6 +26,28 @@ end
 require File.expand_path(File.join('packages', 'flutter_tools', 'bin', 'podhelper'), flutter_root)
 
 flutter_ios_podfile_setup
+
+# Relabels Google ML Kit arm64 slices per build so Apple Silicon simulators can link.
+def mlkit_apple_silicon_simulator_helper
+  symlink = File.expand_path(
+    '.symlinks/plugins/google_mlkit_commons/ios/scripts/apple_silicon_simulator',
+    __dir__,
+  )
+  return symlink if File.exist?("#{symlink}.rb")
+
+  plugins_file = File.expand_path('../.flutter-plugins-dependencies', __dir__)
+  if File.exist?(plugins_file)
+    require 'json'
+    plugins = JSON.parse(File.read(plugins_file))
+    plugin = plugins.dig('plugins', 'ios')&.find { |item| item['name'] == 'google_mlkit_commons' }
+    if plugin && plugin['path']
+      candidate = File.expand_path('ios/scripts/apple_silicon_simulator', plugin['path'])
+      return candidate if File.exist?("#{candidate}.rb")
+    end
+  end
+  raise 'google_mlkit_commons simulator helper not found. Run flutter pub get first.'
+end
+require mlkit_apple_silicon_simulator_helper
 
 # Ensure Chainway RFIDManager.xcframework is present (Codemagic / fresh clones).
 framework_path = File.join(__dir__, 'Frameworks', 'RFIDManager.xcframework')
@@ -56,8 +78,8 @@ post_install do |installer|
   installer.pods_project.targets.each do |target|
     flutter_additional_ios_build_settings(target)
     target.build_configurations.each do |config|
-      if config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'].to_f < 14.0
-        config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '14.0'
+      if config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'].to_f < 15.5
+        config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '15.5'
       end
       # i386 is obsolete; do not exclude arm64 — required for Apple Silicon simulators (iOS 26+).
       config.build_settings['EXCLUDED_ARCHS[sdk=iphonesimulator*]'] = 'i386'
@@ -83,4 +105,6 @@ post_install do |installer|
       xcconfig.save_as(Pathname.new(aggregate_target.xcconfig_path(config_name)))
     end
   end
+
+  mlkit_apple_silicon_simulator_patch(installer)
 end
