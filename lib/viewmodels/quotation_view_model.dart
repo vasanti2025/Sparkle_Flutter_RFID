@@ -178,6 +178,7 @@ class QuotationViewModel extends ChangeNotifier with LiveScanGate {
       orderDate: DateFormat('yyyy-MM-dd').format(DateTime.now()),
       deliverDate: DateFormat('yyyy-MM-dd').format(DateTime.now()),
       productName: matchedItem.productName,
+      productTitle: matchedItem.productTitle,
       itemCode: matchedItem.itemCode,
       grWt: matchedItem.grossWeight,
       nWt: matchedItem.netWeight,

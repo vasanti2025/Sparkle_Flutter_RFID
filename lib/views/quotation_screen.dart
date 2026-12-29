@@ -14,6 +14,7 @@ import 'widgets/scan_bottom_bar.dart';
 import 'widgets/order_details_dialog.dart';
 import 'widgets/add_customer_dialog.dart';
 import 'widgets/quotation_pdf.dart';
+import '../utils/client_item_display.dart';
 import '../utils/tag_scan_batcher.dart';
 import '../utils/mrp_display.dart';
 import '../utils/barcode_scan_mixin.dart';
@@ -688,7 +689,7 @@ class _QuotationScreenState extends State<QuotationScreen> with BarcodeScanMixin
   Widget _buildProductTable(QuotationViewModel vm) {
     final items = vm.productList;
     final s = context.s;
-    final headers = [s.headerPName, s.itemcode, s.headerGwt, s.headerNwt, s.headerFwWt, s.colStoneAmt, s.colDiamondAmt, s.mrp, s.itemAmt, s.fieldRfidCode];
+    final headers = [s.headerPName, ClientItemDisplay.header(context, s.itemcode), s.headerGwt, s.headerNwt, s.headerFwWt, s.colStoneAmt, s.colDiamondAmt, s.mrp, s.itemAmt, s.fieldRfidCode];
 
     double sum(String? Function(OrderItem) sel) =>
         items.fold(0.0, (s, it) => s + (double.tryParse(sel(it) ?? '') ?? 0.0));
@@ -766,8 +767,20 @@ class _QuotationScreenState extends State<QuotationScreen> with BarcodeScanMixin
                                         alignment: Alignment.centerLeft,
                                         child: Row(
                                           children: [
-                                            cell(item.productName),
-                                            cell(item.itemCode),
+                                            cell(ClientItemDisplay.productNameFor(
+                                              context,
+                                              productName: item.productName,
+                                              productTitle: item.productTitle,
+                                              designName: item.designName,
+                                              productId: item.productId,
+                                              itemCode: item.itemCode,
+                                            )),
+                                            cell(ClientItemDisplay.valueFor(
+                                              context,
+                                              itemCode: item.itemCode,
+                                              productTitle: item.productTitle,
+                                              productName: item.productName,
+                                            )),
                                             cell(item.grWt ?? ''),
                                             cell(item.nWt ?? ''),
                                             cell(item.finePlusWt ?? ''),

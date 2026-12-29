@@ -9,6 +9,7 @@ import '../services/pref_service.dart';
 import '../services/rfid_service.dart';
 import '../viewmodels/stock_transfer_view_model.dart';
 import '../utils/app_dropdown.dart';
+import '../utils/client_item_display.dart';
 import '../utils/scan_key.dart';
 import '../utils/tray_scan_auto_stop.dart';
 import 'widgets/product_form_widgets.dart';
@@ -576,7 +577,7 @@ class _StockTransferScreenState extends State<StockTransferScreen> {
                                           ),
                                         ),
                                         subtitle: Text(
-                                          option.productName,
+                                          ClientItemDisplay.productNameForBulk(context, option),
                                           style: AppFonts.poppins(fontSize: 11),
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
@@ -610,7 +611,13 @@ class _StockTransferScreenState extends State<StockTransferScreen> {
                       final item = rows[index];
                       final key = vm.itemKey(item);
                       final checked = _checkedKeys.contains(key);
-                      final code = item.itemCode.trim().isNotEmpty ? item.itemCode : item.rfid;
+                      final shown = ClientItemDisplay.valueFor(
+                        context,
+                        itemCode: item.itemCode,
+                        productTitle: item.productTitle,
+                        productName: item.productName,
+                      );
+                      final code = shown.trim().isNotEmpty ? shown : item.rfid;
                       return RepaintBoundary(
                         child: InkWell(
                         onTap: () => _toggleCheck(key),
@@ -619,7 +626,7 @@ class _StockTransferScreenState extends State<StockTransferScreen> {
                           child: Row(
                             children: [
                               SizedBox(width: 28, child: Text('${index + 1}', style: _cell())),
-                              Expanded(flex: 3, child: Text(item.productName, style: _cell(), maxLines: 2, overflow: TextOverflow.ellipsis)),
+                              Expanded(flex: 3, child: Text(ClientItemDisplay.productNameForBulk(context, item), style: _cell(), maxLines: 2, overflow: TextOverflow.ellipsis)),
                               Expanded(flex: 2, child: Text(code, style: _cell(), maxLines: 1, overflow: TextOverflow.ellipsis)),
                               Expanded(child: Text(item.grossWeight, style: _cell(), textAlign: TextAlign.center)),
                               Expanded(child: Text(item.netWeight, style: _cell(), textAlign: TextAlign.center)),
@@ -744,7 +751,7 @@ class _StockTransferScreenState extends State<StockTransferScreen> {
         children: [
           SizedBox(width: 28, child: Text(s.headerSr, style: _header())),
           Expanded(flex: 3, child: Text(s.tr('productName'), style: _header())),
-          Expanded(flex: 2, child: Text(s.tr('itemCodeLabel'), style: _header())),
+          Expanded(flex: 2, child: Text(ClientItemDisplay.header(context, s.tr('itemCodeLabel')), style: _header())),
           Expanded(child: Text(s.tr('grossWt'), style: _header(), textAlign: TextAlign.center)),
           Expanded(child: Text(s.tr('netWt'), style: _header(), textAlign: TextAlign.center)),
           Expanded(child: Text(s.mrp, style: _header(), textAlign: TextAlign.center)),

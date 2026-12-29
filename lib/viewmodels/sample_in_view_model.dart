@@ -14,6 +14,7 @@ import '../services/list_json_cache.dart';
 import '../services/pref_service.dart';
 import '../views/widgets/sample_print_pdf.dart';
 
+import '../utils/client_item_display.dart';
 import '../utils/tag_scan_batcher.dart';
 import '../utils/user_facing_error.dart';
 
@@ -147,6 +148,7 @@ class SampleInViewModel extends ChangeNotifier with LiveScanGate {
             .whereType<Map>()
             .map((c) => SampleInModel.fromJson(Map<String, dynamic>.from(c)))
             .toList();
+        await _rememberLs729ProductNames();
         notifyListeners();
       } else {
         final cached = await ListJsonCache.instance.load(cacheKey);
@@ -155,6 +157,7 @@ class SampleInViewModel extends ChangeNotifier with LiveScanGate {
               .whereType<Map>()
               .map((c) => SampleInModel.fromJson(Map<String, dynamic>.from(c)))
               .toList();
+          await _rememberLs729ProductNames();
           notifyListeners();
         }
       }
@@ -174,6 +177,14 @@ class SampleInViewModel extends ChangeNotifier with LiveScanGate {
     }
   }
 
+  Future<void> _rememberLs729ProductNames() async {
+    if (!_prefService.showsProductTitleInsteadOfItemCode()) return;
+    await ClientItemDisplay.rememberItemCodes(
+      _dbService,
+      _sampleInList.map((item) => item.itemCode),
+    );
+  }
+
   Future<void> fetchAllSampleIn({String? cacheKey}) async {
     try {
       final code = _prefService.getEmployee()?.clientCode ?? '';
@@ -184,6 +195,7 @@ class SampleInViewModel extends ChangeNotifier with LiveScanGate {
           .map((c) => SampleInModel.fromJson(Map<String, dynamic>.from(c)))
           .toList();
       await ListJsonCache.instance.save(key, raw);
+      await _rememberLs729ProductNames();
     } catch (e) {
       if (_sampleInList.isEmpty) {
         _errorMessage = UserFacingError.of(e);
@@ -591,7 +603,10 @@ class SampleInViewModel extends ChangeNotifier with LiveScanGate {
       final itemCode = normSampleCode(issue['ItemCode']?.toString());
       final status = scannedNorm.contains(itemCode) ? 'SampleIn' : 'SampleOut';
       return SamplePrintItem(
-        itemDetails: sampleItemDetailsFromIssue(issue),
+        itemDetails: sampleItemDetailsFromIssue(
+          issue,
+          useProductTitle: _prefService.showsProductTitleInsteadOfItemCode(),
+        ),
         grossWt: issue['GrossWt']?.toString() ?? '0.000',
         stoneWt: issue['StoneWeight']?.toString() ?? '0.000',
         diamondWt: issue['DiamondWeight']?.toString() ?? '0.000',

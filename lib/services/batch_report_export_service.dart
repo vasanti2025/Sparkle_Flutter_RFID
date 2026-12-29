@@ -4,6 +4,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../models/stock_verification_report.dart';
+import '../utils/client_item_display.dart';
 
 /// Streams batch matched/unmatched rows to CSV (opens in Excel).
 /// Memory-safe for large batches — avoids OOM crashes from in-memory xlsx.
@@ -19,6 +20,7 @@ class BatchReportExportService {
   static Future<File> exportToCsv({
     required BatchDetailsResponse details,
     String? scanBatchId,
+    bool useProductTitle = false,
     void Function(int written)? onProgress,
   }) async {
     final dir = await getApplicationDocumentsDirectory();
@@ -27,7 +29,9 @@ class BatchReportExportService {
     final file = File('${dir.path}/BatchReport_$id.csv');
 
     final sink = file.openWrite();
-    sink.writeln('Status,Item Code,Product,Branch,Category,RFID');
+    sink.writeln(
+      'Status,${ClientItemDisplay.headerForClient(useProductTitle ? ClientItemDisplay.productTitleClientCode : null, 'Item Code')},Product,Branch,Category,RFID',
+    );
 
     var count = 0;
 
@@ -35,8 +39,18 @@ class BatchReportExportService {
       for (final item in items) {
         sink.writeln([
           status,
-          _csvEscape(item.itemCode),
-          _csvEscape(item.productName),
+          _csvEscape(ClientItemDisplay.value(
+            useProductTitle: useProductTitle,
+            itemCode: item.itemCode ?? '',
+            productTitle: item.productTitle,
+            productName: item.productName,
+          )),
+          _csvEscape(ClientItemDisplay.productNameValue(
+            useProductTitle: useProductTitle,
+            productName: item.productName,
+            productTitle: item.productTitle,
+            itemCode: item.itemCode,
+          )),
           _csvEscape(item.branchName),
           _csvEscape(item.categoryName),
           _csvEscape(item.rfidCode),

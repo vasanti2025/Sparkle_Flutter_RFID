@@ -380,6 +380,7 @@ class SampleOutViewModel extends ChangeNotifier with LiveScanGate {
       categoryName: matchedItem.category,
       challanStatus: 'SampleOut',
       productName: matchedItem.productName,
+      productTitle: matchedItem.productTitle,
       quantity: (matchedItem.totalQty > 0 ? matchedItem.totalQty : matchedItem.pcs > 0 ? matchedItem.pcs : 1).toString(),
       hsnCode: '',
       itemCode: matchedItem.itemCode,

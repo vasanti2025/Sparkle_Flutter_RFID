@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../models/stock_verification_report.dart';
 import '../../l10n/l10n_extension.dart';
+import '../../utils/client_item_display.dart';
 
 typedef DetailNavCallback = void Function({
   required int branchId,
@@ -169,7 +170,14 @@ class _ProductRowState extends State<_ProductRow> {
         _HierarchyCard(
           bg: const Color(0xFFFAFAFA),
           indent: 24,
-          name: p.productName ?? '-',
+          name: () {
+            final shown = ClientItemDisplay.productNameFor(
+              context,
+              productName: p.productName,
+              productId: p.productId,
+            );
+            return shown.isNotEmpty ? shown : '-';
+          }(),
           total: p.totalInventoryItems ?? 0,
           matched: p.totalScannedItems ?? 0,
           unmatched: p.notScannedItems ?? 0,

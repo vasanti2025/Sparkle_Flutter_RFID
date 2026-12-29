@@ -6,6 +6,7 @@ import '../../models/order_item.dart';
 import '../../l10n/l10n_extension.dart';
 import '../../services/db_service.dart';
 import '../../utils/app_dropdown.dart';
+import '../../utils/client_item_display.dart';
 import '../../utils/product_image.dart';
 
 class OrderDetailsDialog extends StatefulWidget {
@@ -480,8 +481,26 @@ class _OrderDetailsDialogState extends State<OrderDetailsDialog> {
                       },
                     ),
 
-                    _buildDisplayRow(s.productName, widget.item.productName),
-                    _buildDisplayRow(s.itemCode, widget.item.itemCode),
+                    _buildDisplayRow(
+                      s.productName,
+                      ClientItemDisplay.productNameFor(
+                        context,
+                        productName: widget.item.productName,
+                        productTitle: widget.item.productTitle,
+                        designName: widget.item.designName,
+                        productId: widget.item.productId,
+                        itemCode: widget.item.itemCode,
+                      ),
+                    ),
+                    _buildDisplayRow(
+                      ClientItemDisplay.header(context, s.itemCode),
+                      ClientItemDisplay.valueFor(
+                        context,
+                        itemCode: widget.item.itemCode,
+                        productTitle: widget.item.productTitle,
+                        productName: widget.item.productName,
+                      ),
+                    ),
 
                     _buildFieldRow(s.totalWeight, _totalWtCtrl),
                     _buildFieldRow(s.packingWt, _packingWtCtrl, focusNode: _packingFocusNode),

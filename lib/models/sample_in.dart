@@ -15,6 +15,8 @@ class SampleInModel {
   final String sampleInDate;
   final String description;
   final String productName;
+  final String productTitle;
+  final String designName;
   final String totalWt;
   final String grossWt;
   final String stoneWeight;
@@ -35,6 +37,8 @@ class SampleInModel {
     required this.sampleInDate,
     required this.description,
     required this.productName,
+    this.productTitle = '',
+    this.designName = '',
     required this.totalWt,
     required this.grossWt,
     required this.stoneWeight,
@@ -62,6 +66,8 @@ class SampleInModel {
       sampleInDate: json['SampleInDate']?.toString() ?? '',
       description: json['Description']?.toString() ?? '',
       productName: json['ProductName']?.toString() ?? '',
+      productTitle: json['ProductTitle']?.toString() ?? '',
+      designName: json['DesignName']?.toString() ?? '',
       totalWt: json['TotalWt']?.toString() ?? '0',
       grossWt: json['GrossWt']?.toString() ?? '0',
       stoneWeight: json['StoneWeight']?.toString() ?? '0',

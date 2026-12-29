@@ -805,6 +805,7 @@ class DeliveryChallanViewModel extends ChangeNotifier with LiveScanGate {
       categoryName: matchedItem.category,
       challanStatus: _selectedChallan != null ? 'Sold' : 'Pending',
       productName: matchedItem.productName,
+      productTitle: matchedItem.productTitle,
       quantity: '1',
       hsnCode: '',
       itemCode: matchedItem.itemCode,
@@ -887,7 +888,7 @@ class DeliveryChallanViewModel extends ChangeNotifier with LiveScanGate {
       balanceSilver: '0.0',
       balanceGold: '0.0',
       convertAmt: '0.0',
-      pieces: '1',
+      pieces: matchedItem.pcs.toString(),
       stoneLessPercent: '0.0',
       designId: matchedItem.designId,
       packetId: matchedItem.packetId,
@@ -906,7 +907,7 @@ class DeliveryChallanViewModel extends ChangeNotifier with LiveScanGate {
       fixWastage: makingFixedWastage.toString(),
       tidNumber: matchedItem.tid,
       customerName: _selectedCustomer != null ? '${_selectedCustomer!.firstName} ${_selectedCustomer!.lastName}'.trim() : '',
-      pcs: 1,
+      pcs: matchedItem.pcs,
     );
 
     _productList.add(challanItem);

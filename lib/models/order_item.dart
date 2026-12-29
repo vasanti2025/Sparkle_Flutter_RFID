@@ -17,6 +17,7 @@ class OrderItem {
   final String orderDate;
   final String deliverDate;
   final String productName;
+  final String productTitle;
   final String itemCode;
   final String? grWt;
   final String? nWt;
@@ -73,6 +74,7 @@ class OrderItem {
     required this.orderDate,
     required this.deliverDate,
     required this.productName,
+    this.productTitle = '',
     required this.itemCode,
     this.grWt,
     this.nWt,
@@ -129,6 +131,7 @@ class OrderItem {
     String? orderDate,
     String? deliverDate,
     String? productName,
+    String? productTitle,
     String? itemCode,
     String? grWt,
     String? nWt,
@@ -184,6 +187,7 @@ class OrderItem {
       orderDate: orderDate ?? this.orderDate,
       deliverDate: deliverDate ?? this.deliverDate,
       productName: productName ?? this.productName,
+      productTitle: productTitle ?? this.productTitle,
       itemCode: itemCode ?? this.itemCode,
       grWt: grWt ?? this.grWt,
       nWt: nWt ?? this.nWt,
@@ -239,6 +243,7 @@ class OrderItem {
       'VendorName': '',
       'ProductId': productId,
       'ProductName': productName,
+      'ProductTitle': productTitle.isNotEmpty ? productTitle : productName,
       'DesignId': designid,
       'DesignName': designName,
       'PurityId': purityid,
@@ -356,6 +361,7 @@ class OrderItem {
       orderDate: json['OrderDate']?.toString() ?? '',
       deliverDate: json['DeliverDate']?.toString() ?? '',
       productName: json['ProductName']?.toString() ?? '',
+      productTitle: json['ProductTitle']?.toString() ?? '',
       itemCode: json['ItemCode']?.toString() ?? '',
       grWt: json['GrossWt']?.toString() ?? '0.000',
       nWt: json['NetWt']?.toString() ?? '0.000',

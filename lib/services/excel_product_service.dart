@@ -12,6 +12,8 @@ import 'package:share_plus/share_plus.dart';
 
 import '../models/bulk_item.dart';
 
+import '../utils/client_item_display.dart';
+
 import 'db_service.dart';
 
 
@@ -648,7 +650,10 @@ class ExcelProductService {
 
 
 
-  static Future<File> exportBulkItemsToExcel(List<BulkItem> items) async {
+  static Future<File> exportBulkItemsToExcel(
+    List<BulkItem> items, {
+    bool useProductTitle = false,
+  }) async {
 
     final excel = Excel.createExcel();
 
@@ -660,7 +665,7 @@ class ExcelProductService {
 
 
 
-    const headers = [
+    final headers = [
 
       'Category',
 
@@ -668,7 +673,7 @@ class ExcelProductService {
 
       'Design',
 
-      'Item Code',
+      useProductTitle ? 'Product Title' : 'Item Code',
 
       'RFID',
 
@@ -724,11 +729,26 @@ class ExcelProductService {
 
         TextCellValue(item.category),
 
-        TextCellValue(item.productName),
+        TextCellValue(
+          ClientItemDisplay.productNameValue(
+            useProductTitle: useProductTitle,
+            productName: item.productName,
+            productTitle: item.productTitle,
+            designName: item.design,
+            productId: item.productId,
+            itemCode: item.itemCode,
+          ),
+        ),
 
         TextCellValue(item.design),
 
-        TextCellValue(item.itemCode),
+        TextCellValue(
+          useProductTitle
+              ? (item.productTitle.trim().isNotEmpty
+                  ? item.productTitle.trim()
+                  : item.itemCode)
+              : item.itemCode,
+        ),
 
         TextCellValue(item.rfid),
 

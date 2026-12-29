@@ -96,7 +96,7 @@ Future<void> printDeliveryChallanPdf({
                   children: [
                     _pdfCell('S.No', style: cellBold),
                     _pdfCell('Item Name', style: cellBold, alignLeft: true),
-                    _pdfCell('Pcs', style: cellBold),
+                    _pdfCell('Pieces', style: cellBold),
                     _pdfCell('Gross Wt', style: cellBold),
                     _pdfCell('Stone Wt', style: cellBold),
                     _pdfCell('Net Wt', style: cellBold),
@@ -133,7 +133,7 @@ Future<void> printDeliveryChallanPdf({
                   decoration: const pw.BoxDecoration(color: PdfColor.fromInt(0xFFF2F2F2)),
                   children: [
                     _pdfCell('Item Name', style: cellBold, alignLeft: true),
-                    _pdfCell('Total Pcs', style: cellBold),
+                    _pdfCell('Total Pieces', style: cellBold),
                     _pdfCell('Total Gross Wt', style: cellBold),
                     _pdfCell('Total Net Wt', style: cellBold),
                   ],

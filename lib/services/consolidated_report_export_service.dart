@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import '../models/stock_verification_report.dart';
+import '../utils/client_item_display.dart';
 
 /// Streams consolidated report items to a CSV file (opens in Excel).
 /// Memory-safe for very large datasets (10L+ rows).
@@ -19,6 +20,7 @@ class ConsolidatedReportExportService {
 
   static Future<File> exportToCsv({
     required StockVerificationReportResponse report,
+    bool useProductTitle = false,
     void Function(int written)? onProgress,
   }) async {
     final dir = await getApplicationDocumentsDirectory();
@@ -27,7 +29,7 @@ class ConsolidatedReportExportService {
 
     final sink = file.openWrite();
     sink.writeln(
-      'Item Code,RFID,TID,Category,Product,Design,Gross Weight,Net Weight,Status',
+      '${ClientItemDisplay.headerForClient(useProductTitle ? ClientItemDisplay.productTitleClientCode : null, 'Item Code')},RFID,TID,Category,Product,Design,Gross Weight,Net Weight,Status',
     );
 
     var count = 0;
@@ -37,11 +39,22 @@ class ConsolidatedReportExportService {
           for (final design in product.designs) {
             for (final item in design.items) {
               sink.writeln([
-                _csvEscape(item.itemCode),
+                _csvEscape(ClientItemDisplay.value(
+                  useProductTitle: useProductTitle,
+                  itemCode: item.itemCode ?? '',
+                  productTitle: item.productTitle,
+                  productName: item.productName,
+                )),
                 _csvEscape(item.rfidCode),
                 _csvEscape(item.tidNumber),
                 _csvEscape(item.categoryName),
-                _csvEscape(item.productName),
+                _csvEscape(ClientItemDisplay.productNameValue(
+                  useProductTitle: useProductTitle,
+                  productName: item.productName,
+                  productTitle: item.productTitle,
+                  designName: item.designName,
+                  itemCode: item.itemCode,
+                )),
                 _csvEscape(item.designName),
                 _csvEscape(item.grossWeight?.toString()),
                 _csvEscape(item.netWeight?.toString()),

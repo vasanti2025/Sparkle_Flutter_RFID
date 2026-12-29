@@ -9,6 +9,7 @@ import '../services/db_service.dart';
 import '../services/label_stock_sync_service.dart';
 import '../services/pref_service.dart';
 import '../viewmodels/stock_transfer_view_model.dart';
+import '../utils/client_item_display.dart';
 import 'widgets/product_form_widgets.dart';
 
 /// Same as Sparkle [StockTransferDetailScreen]: item list with checkboxes,
@@ -92,21 +93,46 @@ class _StockTransferDetailScreenState extends State<StockTransferDetailScreen> {
     if (!mounted || local.isEmpty) return;
     setState(() {
       _items = _items.map((item) {
-        if ((double.tryParse(item.mrp ?? '') ?? 0) > 0) return item;
         final bulk = local[item.itemCode?.trim().toUpperCase() ?? ''];
-        if (bulk == null || bulk.mrp <= 0) return item;
+        if (bulk == null) return item;
+        final useProductTitle =
+            context.read<PrefService>().showsProductTitleInsteadOfItemCode();
+        if (useProductTitle) {
+          ClientItemDisplay.rememberStockItem(
+            itemCode: bulk.itemCode,
+            productName: bulk.productName,
+            productTitle: bulk.productTitle,
+            designName: bulk.design,
+            productId: bulk.productId,
+          );
+        }
+        final filledName = useProductTitle && bulk.productName.trim().isNotEmpty
+            ? bulk.productName
+            : item.productName;
+        final filledTitle = (item.productTitle?.trim().isNotEmpty ?? false)
+            ? item.productTitle
+            : bulk.productTitle;
+        final filledMrp = (double.tryParse(item.mrp ?? '') ?? 0) > 0
+            ? item.mrp
+            : (bulk.mrp > 0 ? bulk.mrp.toString() : item.mrp);
+        if (filledName == item.productName &&
+            filledTitle == item.productTitle &&
+            filledMrp == item.mrp) {
+          return item;
+        }
         return LabelledStockItem(
           id: item.id,
           transferItemId: item.transferItemId,
           itemCode: item.itemCode,
           rfidCode: item.rfidCode,
           requestStatus: item.requestStatus,
-          productName: item.productName,
+          productName: filledName,
+          productTitle: filledTitle,
           categoryName: item.categoryName,
           branchName: item.branchName,
           grossWeight: item.grossWeight,
           netWeight: item.netWeight,
-          mrp: bulk.mrp.toString(),
+          mrp: filledMrp,
           sourceName: item.sourceName,
           destinationName: item.destinationName,
           counterName: item.counterName,
@@ -238,6 +264,7 @@ class _StockTransferDetailScreenState extends State<StockTransferDetailScreen> {
             rfidCode: item.rfidCode,
             requestStatus: statusType,
             productName: item.productName,
+            productTitle: item.productTitle,
             categoryName: item.categoryName,
             branchName: item.branchName,
             grossWeight: item.grossWeight,
@@ -340,7 +367,7 @@ class _StockTransferDetailScreenState extends State<StockTransferDetailScreen> {
               children: [
                 SizedBox(width: 36, child: Text(s.headerSr, style: _header(), textAlign: TextAlign.center)),
                 Expanded(flex: 2, child: Text(s.tr('category'), style: _header(), textAlign: TextAlign.center)),
-                Expanded(flex: 2, child: Text(s.tr('itemCodeLabel'), style: _header(), textAlign: TextAlign.center)),
+                Expanded(flex: 2, child: Text(ClientItemDisplay.header(context, s.tr('itemCodeLabel')), style: _header(), textAlign: TextAlign.center)),
                 Expanded(flex: 2, child: Text(s.branch, style: _header(), textAlign: TextAlign.center)),
                 Expanded(child: Text(s.tr('grossWt'), style: _header(), textAlign: TextAlign.center)),
                 Expanded(child: Text(s.tr('netWt'), style: _header(), textAlign: TextAlign.center)),
@@ -380,12 +407,29 @@ class _StockTransferDetailScreenState extends State<StockTransferDetailScreen> {
                           final id = _selectionId(item);
                           final canSelect = _canApprove && id > 0;
                           final checked = _selectedIds.contains(id);
-                          final code = (item.itemCode?.trim().isNotEmpty ?? false)
-                              ? item.itemCode!
-                              : (item.rfidCode ?? '-');
+                          final shown = ClientItemDisplay.valueFor(
+                            context,
+                            itemCode: item.itemCode ?? '',
+                            productTitle: item.productTitle,
+                            productName: item.productName,
+                          );
+                          final code = shown.trim().isNotEmpty
+                              ? shown
+                              : ((item.itemCode?.trim().isNotEmpty ?? false)
+                                  ? item.itemCode!
+                                  : (item.rfidCode ?? '-'));
                           final category = (item.categoryName?.trim().isNotEmpty ?? false)
                               ? item.categoryName!
-                              : (item.productName ?? '-');
+                              : () {
+                                  final name = ClientItemDisplay.productNameFor(
+                                    context,
+                                    productName: item.productName,
+                                    productTitle: item.productTitle,
+                                    itemCode: item.itemCode,
+                                    titleFirstForOtherClients: true,
+                                  );
+                                  return name.isNotEmpty ? name : '-';
+                                }();
                           return Container(
                             color: index.isEven ? Colors.white : const Color(0xFFF7F7F7),
                             padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),

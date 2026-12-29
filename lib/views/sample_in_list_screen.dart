@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import '../l10n/l10n_extension.dart';
 import '../models/sample_in.dart';
 import '../services/pref_service.dart';
+import '../utils/client_item_display.dart';
 import '../utils/nav_perf.dart';
 import '../viewmodels/sample_in_view_model.dart';
 import 'widgets/list_action_icon.dart';
@@ -56,6 +57,13 @@ class _SampleInListScreenState extends State<SampleInListScreen> {
       if (query.isEmpty) return true;
       return item.sampleOutNo.toLowerCase().contains(query) ||
           item.customerName.toLowerCase().contains(query) ||
+          ClientItemDisplay.productNameFor(
+            context,
+            productName: item.productName,
+            productTitle: item.productTitle,
+            designName: item.designName,
+            itemCode: item.itemCode,
+          ).toLowerCase().contains(query) ||
           item.productName.toLowerCase().contains(query) ||
           item.itemCode.toLowerCase().contains(query) ||
           item.rfidCode.toLowerCase().contains(query);
@@ -153,8 +161,24 @@ class _SampleInListScreenState extends State<SampleInListScreen> {
         SpreadsheetColumnDef(header: s.date, width: 90, valueBuilder: (i) => _formatDate(list[i].createdOn)),
         SpreadsheetColumnDef(header: s.headerRDate, width: 90, valueBuilder: (i) => _formatDate(list[i].sampleInDate)),
         SpreadsheetColumnDef(header: s.description, width: 100, alignLeft: true, maxLines: 2, valueBuilder: (i) => list[i].description),
-        SpreadsheetColumnDef(header: s.headerPName, width: 130, alignLeft: true, maxLines: 2, valueBuilder: (i) => list[i].productName),
-        SpreadsheetColumnDef(header: s.itemcode, width: 90, alignLeft: true, valueBuilder: (i) => list[i].itemCode),
+        SpreadsheetColumnDef(header: s.headerPName, width: 130, alignLeft: true, maxLines: 2, valueBuilder: (i) => ClientItemDisplay.productNameFor(
+          context,
+          productName: list[i].productName,
+          productTitle: list[i].productTitle,
+          designName: list[i].designName,
+          itemCode: list[i].itemCode,
+        )),
+        SpreadsheetColumnDef(
+          header: ClientItemDisplay.header(context, s.itemcode),
+          width: 90,
+          alignLeft: true,
+          valueBuilder: (i) => ClientItemDisplay.valueFor(
+            context,
+            itemCode: list[i].itemCode,
+            productTitle: list[i].productTitle,
+            productName: list[i].productName,
+          ),
+        ),
         SpreadsheetColumnDef(header: s.headerRfid, width: 110, alignLeft: true, valueBuilder: (i) => list[i].rfidCode),
         SpreadsheetColumnDef(header: s.headerTWt, width: 70, valueBuilder: (i) => list[i].totalWt),
         SpreadsheetColumnDef(header: s.headerGwt, width: 70, valueBuilder: (i) => list[i].grossWt),
@@ -187,7 +211,16 @@ class _SampleInListScreenState extends State<SampleInListScreen> {
                 isSampleIn: true,
                 items: [
                   SamplePrintItem(
-                    itemDetails: item.productName.isNotEmpty ? item.productName : item.itemCode,
+                    itemDetails: () {
+                      final name = ClientItemDisplay.productNameFor(
+                        context,
+                        productName: item.productName,
+                        productTitle: item.productTitle,
+                        designName: item.designName,
+                        itemCode: item.itemCode,
+                      );
+                      return name.isNotEmpty ? name : item.itemCode;
+                    }(),
                     grossWt: item.grossWt,
                     stoneWt: item.stoneWeight,
                     diamondWt: item.diamondWeight,

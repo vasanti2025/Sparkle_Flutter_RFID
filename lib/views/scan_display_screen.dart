@@ -17,6 +17,7 @@ import '../services/db_service.dart';
 import '../services/pref_service.dart';
 import '../services/rfid_service.dart';
 import '../services/email_service.dart';
+import '../utils/client_item_display.dart';
 import '../utils/product_image.dart';
 import '../utils/scan_key.dart';
 import '../utils/tray_scan_auto_stop.dart';
@@ -55,9 +56,12 @@ class _GroupBucket {
   _GroupBucket(this.label);
   final String label;
   final List<ScannedBulkItem> items = [];
+  int totalQty = 0;
   int matchedQty = 0;
   double totalWt = 0;
   double matchedWt = 0;
+
+  int get qty => items.isNotEmpty ? items.length : totalQty;
 }
 
 /// In-memory Scan Display catalog, kept so a date filter can be cleared
@@ -106,6 +110,7 @@ class ScannedBulkItem {
   String get epc => originalBulkItem.epc;
   String get rfid => originalBulkItem.rfid;
   String get itemCode => originalBulkItem.itemCode;
+  String get productTitle => originalBulkItem.productTitle;
   String get grossWeight => originalBulkItem.grossWeight;
   String get netWeight => originalBulkItem.netWeight;
   String get counterName => originalBulkItem.counterName;
@@ -267,6 +272,36 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
   bool _isPrinting = false;
 
   List<ScannedBulkItem> _scannedItems = [];
+
+  /// 5 lakh stock stays in SQLite. Groups and scan lookups never load every row.
+  static const int _sqlCatalogThreshold = 8000;
+  static const int _sqlItemPageSize = 400;
+  static const int _sqlItemMemoryCap = 4000;
+  bool _sqlCatalog = false;
+  int _catalogCount = 0;
+  final Map<int, ScannedBulkItem> _sqlMatchedById = {};
+  final Set<String> _sqlLookupQueued = {};
+  final List<String> _sqlLookupQueue = [];
+  bool _sqlLookupRunning = false;
+  bool _sqlHasMoreItems = false;
+  bool _sqlLoadingMoreItems = false;
+  int? _sqlAfterBulkItemId;
+  int? _sqlAfterId;
+  int _sqlItemEpoch = 0;
+  bool _restoreSqlAfterDate = false;
+
+  bool _useProductTitle = false;
+
+  String _shownProductName(ScannedBulkItem item) {
+    return ClientItemDisplay.productNameValue(
+      useProductTitle: _useProductTitle,
+      productName: item.productName,
+      productTitle: item.productTitle,
+      designName: item.design,
+      productId: item.productId,
+      itemCode: item.itemCode,
+    );
+  }
   
   // Drill-down states
   String _currentLevel = 'Category'; // 'Category', 'Product', 'Design', 'DesignItems'
@@ -345,7 +380,12 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
   bool _displayCacheRefreshQueued = false;
   int _displayCacheEpoch = 0;
 
-  bool get _largeCatalog => _scannedItems.length > 4000;
+  bool get _largeCatalog => _sqlCatalog || _scannedItems.length > 4000;
+  bool get _hasCatalog => _sqlCatalog ? _catalogCount > 0 : _scannedItems.isNotEmpty;
+  String? get _sqlFilterType => _isFullStockCatalog ? null : _filterType;
+  String? get _sqlFilterValue => _isFullStockCatalog ? null : _filterValue;
+  bool get _sqlItemRows =>
+      _currentLevel == 'DesignItems' || _selectedMenu == 'UNLABELLED';
 
   bool get _hasNavFilters =>
       _searchQuery.isNotEmpty ||
@@ -370,6 +410,8 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
   void initState() {
     super.initState();
     _selectedPower = context.read<PrefService>().inventoryPower.clamp(1, 30);
+    _useProductTitle =
+        context.read<PrefService>().showsProductTitleInsteadOfItemCode();
     _rfidService.clearSearchTags();
     _tagsSubscription = _rfidService.tagsStream.listen(_onTagScanned);
     // Subscribe to physical trigger key presses
@@ -425,6 +467,16 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
         _isFullStockCatalog ? null : _filterValue;
 
     try {
+    final total = await viewModel.getScanDisplayItemCount(
+      filterType: filterType,
+      filterValue: filterValue,
+    );
+    if (!mounted) return;
+    if (total > _sqlCatalogThreshold) {
+      await _loadSqlCatalog(total);
+      return;
+    }
+
     final list = await viewModel.loadScanDisplayItems(
       filterType: filterType,
       filterValue: filterValue,
@@ -460,6 +512,9 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
     if (!mounted) return;
 
     setState(() {
+      _sqlCatalog = false;
+      _catalogCount = scanned.length;
+      _sqlMatchedById.clear();
       _matchedEpcSet.clear();
       _unlabelledEpcs.clear();
       _unlabelledEpcSet.clear();
@@ -525,6 +580,386 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
       // Warm UART while user reviews the list — first Scan tap starts faster.
       unawaited(_rfidService.prepareForScan());
     });
+  }
+
+  Future<void> _loadSqlCatalog(int total) async {
+    _catalogCount = total;
+    _scannedItems = [];
+    _sqlMatchedById.clear();
+    _matchedEpcSet.clear();
+    _unlabelledEpcs.clear();
+    _unlabelledEpcSet.clear();
+    _unlabelledItemCache.clear();
+    _epcToMasterIndex.clear();
+    _filteredDbEpcSet = {};
+    _pendingWarmTags.clear();
+    _lookupMapsReady = true;
+    _sqlLookupQueue.clear();
+    _sqlLookupQueued.clear();
+    await _rebuildSqlDisplayCache();
+    if (!mounted) return;
+    setState(() {
+      _sqlCatalog = true;
+      _isLoadingItems = false;
+      _allUnmatchedCount = total - _sqlMatchedById.length;
+      _scopeUnmatchedRemaining = _allUnmatchedCount;
+    });
+    unawaited(_rfidService.prepareForScan());
+  }
+
+  DbService get _db => context.read<DbService>();
+
+  Future<void> _rebuildSqlDisplayCache() async {
+    final epoch = ++_displayCacheEpoch;
+    if (_selectedMenu == 'UNLABELLED') {
+      final items = _getFilteredScopeItems();
+      if (!mounted || epoch != _displayCacheEpoch) return;
+      _cachedFilteredItems = items;
+      _cachedGroupedBuckets = const [];
+      _applySqlVisibleTotals(items, const []);
+      return;
+    }
+
+    if (_sqlItemRows || _dateListActive) {
+      final items = await _loadSqlItemRows(reset: true);
+      if (!mounted || epoch != _displayCacheEpoch) return;
+      _cachedFilteredItems = items;
+      _cachedGroupedBuckets = const [];
+      _applySqlVisibleTotals(items, const []);
+      await _refreshSqlScopeCounts();
+      return;
+    }
+
+    final groups = await _db.getScanDisplayGroups(
+      level: _currentLevel,
+      filterType: _sqlFilterType,
+      filterValue: _sqlFilterValue,
+      categories: List<String>.from(_selectedCategories),
+      products: List<String>.from(_selectedProducts),
+      designs: List<String>.from(_selectedDesigns),
+      searchQuery: _searchQuery,
+      useProductTitleNames: _useProductTitle,
+    );
+    if (!mounted || epoch != _displayCacheEpoch) return;
+
+    final buckets = <_GroupBucket>[];
+    for (final group in groups) {
+      final bucket = _GroupBucket(group.label)
+        ..totalQty = group.totalQty
+        ..totalWt = group.totalWt;
+      buckets.add(bucket);
+    }
+    _applySqlMatchedCountsToBuckets(buckets);
+    if (_isMissingStocksMode) {
+      for (final bucket in buckets) {
+        final unmatchedQty = (bucket.totalQty - bucket.matchedQty).clamp(0, bucket.totalQty).toInt();
+        final unmatchedWt = (bucket.totalWt - bucket.matchedWt);
+        bucket.totalQty = unmatchedQty;
+        bucket.totalWt = unmatchedWt < 0 ? 0 : unmatchedWt;
+      }
+      buckets.removeWhere((bucket) => bucket.totalQty <= 0);
+    }
+    buckets.sort((a, b) => _alphaCompare(a.label, b.label));
+    _cachedFilteredItems = const [];
+    _cachedGroupedBuckets = buckets;
+    _cachedDateMatched = const [];
+    _cachedDateUnmatched = const [];
+    _applySqlVisibleTotals(const [], buckets);
+    await _refreshSqlScopeCounts();
+    _cachedViewHash = _viewStateHash();
+    _cachedStructureHash = _structureHash();
+    _cachedMatchedCount = _matchedCount;
+    _cachedTotalGrossWt = _totalGrossWt;
+    _cachedTotalMatchedWt = _totalMatchedWt;
+  }
+
+  void _applySqlMatchedCountsToBuckets(List<_GroupBucket> buckets) {
+    if (_sqlMatchedById.isEmpty) return;
+    final byLabel = {for (final bucket in buckets) bucket.label: bucket};
+    for (final item in _sqlMatchedById.values) {
+      if (!_sqlItemInNavScope(item)) continue;
+      final label = _currentLevel == 'Product'
+          ? _inventoryGroupLabel(_shownProductName(item))
+          : (_currentLevel == 'Design'
+              ? _inventoryGroupLabel(item.design)
+              : _inventoryGroupLabel(item.category));
+      final bucket = byLabel[label];
+      if (bucket == null) continue;
+      bucket.matchedQty++;
+      bucket.matchedWt += item.parsedGrossWt;
+    }
+  }
+
+  void _applySqlVisibleTotals(
+    List<ScannedBulkItem> items,
+    List<_GroupBucket> buckets,
+  ) {
+    final visible = _totalsForVisibleRows(items, buckets);
+    _visibleTotalCount = visible.total;
+    _visibleMatchedCount = visible.matched;
+    _visibleGrossWt = visible.gross;
+    _visibleMatchedWt = visible.matchedWt;
+  }
+
+  Future<void> _refreshSqlScopeCounts() async {
+    final total = await _db.getScanDisplayScopedCount(
+      filterType: _sqlFilterType,
+      filterValue: _sqlFilterValue,
+      categories: List<String>.from(_selectedCategories),
+      products: List<String>.from(_selectedProducts),
+      designs: List<String>.from(_selectedDesigns),
+      searchQuery: _searchQuery,
+      useProductTitleNames: _useProductTitle,
+    );
+    final gross = await _db.getScanDisplayScopedWeight(
+      filterType: _sqlFilterType,
+      filterValue: _sqlFilterValue,
+      categories: List<String>.from(_selectedCategories),
+      products: List<String>.from(_selectedProducts),
+      designs: List<String>.from(_selectedDesigns),
+      searchQuery: _searchQuery,
+      useProductTitleNames: _useProductTitle,
+    );
+    if (!mounted) return;
+    var matched = 0;
+    var matchedWt = 0.0;
+    for (final item in _sqlMatchedById.values) {
+      if (!_sqlItemInNavScope(item)) continue;
+      matched++;
+      matchedWt += item.parsedGrossWt;
+    }
+    _cachedTotalCount = total;
+    _matchedCount = matched;
+    _totalGrossWt = gross;
+    _totalMatchedWt = matchedWt;
+    _allUnmatchedCount = (_catalogCount - _sqlMatchedById.length).clamp(0, _catalogCount).toInt();
+    if (_selectedMenu != 'UNLABELLED') {
+      _scopeUnmatchedRemaining = (total - matched).clamp(0, total).toInt();
+    }
+  }
+
+  bool _sqlItemInNavScope(ScannedBulkItem item) {
+    if (_searchQuery.isNotEmpty) {
+      final q = _searchQuery.toLowerCase();
+      final hit = _shownProductName(item).toLowerCase().contains(q) ||
+          item.productName.toLowerCase().contains(q) ||
+          item.productTitle.toLowerCase().contains(q) ||
+          item.itemCode.toLowerCase().contains(q) ||
+          item.epc.toLowerCase().contains(q) ||
+          item.rfid.toLowerCase().contains(q) ||
+          item.design.toLowerCase().contains(q);
+      if (!hit) return false;
+    }
+    if (_selectedCategories.isNotEmpty &&
+        !_selectedCategories.contains(_inventoryGroupLabel(item.category))) {
+      return false;
+    }
+    if (_selectedProducts.isNotEmpty &&
+        !_selectedProducts.contains(_inventoryGroupLabel(_shownProductName(item)))) {
+      return false;
+    }
+    if (_selectedDesigns.isNotEmpty &&
+        !_selectedDesigns.contains(_inventoryGroupLabel(item.design))) {
+      return false;
+    }
+    return true;
+  }
+
+  Future<List<ScannedBulkItem>> _loadSqlItemRows({required bool reset}) async {
+    if (reset) {
+      _sqlItemEpoch++;
+      _sqlAfterBulkItemId = null;
+      _sqlAfterId = null;
+      _sqlHasMoreItems = false;
+    }
+    final epoch = _sqlItemEpoch;
+    final previouslyScannedOnly = false;
+    final out = reset ? <ScannedBulkItem>[] : List<ScannedBulkItem>.from(_cachedFilteredItems ?? const []);
+
+    if (_selectedMenu == 'MATCHED') {
+      for (final item in _sqlMatchedById.values) {
+        if (!_sqlItemInNavScope(item)) continue;
+        item.currentScannedStatus = 'Matched';
+        out.add(item);
+      }
+      out.sort(_compareInventoryItems);
+      _sqlHasMoreItems = false;
+      return out;
+    }
+
+    while (out.length < _sqlItemMemoryCap) {
+      final page = await _db.getScanDisplayScopedItemsPaged(
+        limit: _sqlItemPageSize,
+        filterType: _sqlFilterType,
+        filterValue: _sqlFilterValue,
+        categories: List<String>.from(_selectedCategories),
+        products: List<String>.from(_selectedProducts),
+        designs: List<String>.from(_selectedDesigns),
+        searchQuery: _searchQuery,
+        useProductTitleNames: _useProductTitle,
+        previouslyScannedOnly: previouslyScannedOnly,
+        afterBulkItemId: _sqlAfterBulkItemId,
+        afterId: _sqlAfterId,
+      );
+      if (!mounted || epoch != _sqlItemEpoch) return out;
+      if (page.isEmpty) {
+        _sqlHasMoreItems = false;
+        break;
+      }
+      for (final bulk in page) {
+        final wrapped = _sqlWrapItem(bulk);
+        if (_selectedMenu == 'UNMATCHED' &&
+            wrapped.currentScannedStatus != 'Unmatched') {
+          continue;
+        }
+        out.add(wrapped);
+      }
+      final last = page.last;
+      _sqlAfterBulkItemId = last.bulkItemId;
+      _sqlAfterId = last.id ?? 0;
+      _sqlHasMoreItems = page.length >= _sqlItemPageSize;
+      if (!_sqlHasMoreItems) break;
+      await Future<void>.delayed(Duration.zero);
+    }
+    if (out.length < _sqlItemMemoryCap) _sqlHasMoreItems = false;
+    return out;
+  }
+
+  ScannedBulkItem _sqlWrapItem(BulkItem bulk) {
+    final id = bulk.bulkItemId;
+    final existing = id > 0 ? _sqlMatchedById[id] : null;
+    if (existing != null) {
+      existing.currentScannedStatus = 'Matched';
+      return existing;
+    }
+    final item = ScannedBulkItem(bulk, 'Unmatched');
+    item.currentScannedStatus = _statusForItem(item);
+    if (item.currentScannedStatus == 'Matched' && id > 0) {
+      _sqlMatchedById[id] = item;
+    }
+    return item;
+  }
+
+  Future<void> _loadMoreSqlItems() async {
+    if (!_sqlCatalog || !_sqlHasMoreItems || _sqlLoadingMoreItems) return;
+    if (!_sqlItemRows) return;
+    _sqlLoadingMoreItems = true;
+    try {
+      final items = await _loadSqlItemRows(reset: false);
+      if (!mounted) return;
+      setState(() {
+        _cachedFilteredItems = items;
+        _applySqlVisibleTotals(items, const []);
+      });
+    } finally {
+      _sqlLoadingMoreItems = false;
+    }
+  }
+
+  Future<BulkItem?> _findSqlItemByScanKey(String raw) async {
+    final keys = <String>[];
+    addScanKeyVariants(raw, keys.add);
+    final db = _db;
+    for (final key in keys) {
+      final found = await db.findBulkItemByScanKey(key);
+      if (found != null) return found;
+    }
+    return db.findBulkItemByScanKey(raw);
+  }
+
+  void _enqueueSqlLookup(String tag) {
+    if (!_sqlLookupQueued.add(tag)) return;
+    _sqlLookupQueue.add(tag);
+    unawaited(_drainSqlLookups());
+  }
+
+  Future<void> _drainSqlLookups() async {
+    if (_sqlLookupRunning) return;
+    _sqlLookupRunning = true;
+    try {
+      while (_sqlLookupQueue.isNotEmpty && mounted) {
+        final tag = _sqlLookupQueue.removeAt(0);
+        _sqlLookupQueued.remove(tag);
+        await _resolveSqlTag(tag);
+      }
+    } finally {
+      _sqlLookupRunning = false;
+    }
+  }
+
+  Future<void> _resolveSqlTag(String scannedEpc) async {
+    if (!_isScanning || !mounted) return;
+    if (_matchedEpcSet.contains(scannedEpc)) return;
+    final stripped = stripScanKey00(scannedEpc);
+    if (stripped.isNotEmpty && _matchedEpcSet.contains(stripped)) return;
+
+    final bulk = await _findSqlItemByScanKey(scannedEpc);
+    if (!mounted || !_isScanning) return;
+    if (bulk == null) {
+      if (_unlabelledEpcSet.length >= 20000) return;
+      if (_unlabelledEpcSet.add(scannedEpc)) {
+        _unlabelledEpcs.add(scannedEpc);
+        _scheduleScanUiUpdate();
+      }
+      return;
+    }
+
+    final item = _sqlWrapItem(bulk);
+    if (_selectedMenu != 'UNLABELLED' && !_sqlItemInNavScope(item)) {
+      return;
+    }
+    if (_rfidService.trayReaderActive) {
+      _trayScanSession.recordInScope(scannedEpc, {scannedEpc});
+    }
+    if (item.originalBulkItem.bulkItemId > 0) {
+      _sqlMatchedById[item.originalBulkItem.bulkItemId] = item;
+    }
+    _registerMatchForItem(item, scannedEpc);
+    final cached = _cachedFilteredItems;
+    if (cached != null) {
+      for (final row in cached) {
+        if (row.originalBulkItem.bulkItemId == item.originalBulkItem.bulkItemId) {
+          row.currentScannedStatus = 'Matched';
+          break;
+        }
+      }
+    }
+    _scheduleScanUiUpdate();
+  }
+
+  Future<void> _forEachSqlScopedItem(
+    Future<void> Function(ScannedBulkItem item) onItem,
+  ) async {
+    int? afterBulkItemId;
+    int? afterId;
+    var n = 0;
+    while (true) {
+      final page = await _db.getScanDisplayScopedItemsPaged(
+        limit: 800,
+        filterType: _sqlFilterType,
+        filterValue: _sqlFilterValue,
+        categories: List<String>.from(_selectedCategories),
+        products: List<String>.from(_selectedProducts),
+        designs: List<String>.from(_selectedDesigns),
+        searchQuery: _searchQuery,
+        useProductTitleNames: _useProductTitle,
+        afterBulkItemId: afterBulkItemId,
+        afterId: afterId,
+      );
+      if (page.isEmpty) break;
+      for (final bulk in page) {
+        await onItem(_sqlWrapItem(bulk));
+        n++;
+        if (n % 800 == 0) {
+          await Future<void>.delayed(const Duration(milliseconds: 1));
+          if (!mounted) return;
+        }
+      }
+      final last = page.last;
+      afterBulkItemId = last.bulkItemId;
+      afterId = last.id ?? 0;
+      if (page.length < 800) break;
+    }
   }
 
   List<String> _matchKeysForItem(ScannedBulkItem item) => item.matchKeys;
@@ -663,6 +1098,13 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
       _filteredDbEpcSet = {};
       return;
     }
+    if (_sqlCatalog) {
+      _filteredDbEpcSet = {};
+      if (_largeCatalog) {
+        _scheduleLargeDisplayRefresh();
+      }
+      return;
+    }
     final scope = _getDisplayScopeItems();
     if (scope.length <= 2500) {
       _setFilteredItemsForScan(scope);
@@ -700,11 +1142,16 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
     return Object.hash(
       _structureHash(),
       _matchedEpcSet.length,
-      _scannedItems.length,
+      _sqlCatalog ? _catalogCount : _scannedItems.length,
+      _sqlMatchedById.length,
     );
   }
 
   void _recountScopeUnmatched() {
+    if (_sqlCatalog) {
+      _scopeUnmatchedRemaining = (_cachedTotalCount - _matchedCount).clamp(0, _cachedTotalCount).toInt();
+      return;
+    }
     if (_largeCatalog && !_hasNavFilters && _selectedMenu != 'UNLABELLED') {
       _scopeUnmatchedRemaining = _allUnmatchedCount;
       return;
@@ -720,6 +1167,10 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
   void _recalculateScopeCounts() {
     // Unfiltered ALL already keeps running totals. Walking 1 lakh rows here
     // is what made Stop / Save / rebuild show "isn't responding".
+    if (_sqlCatalog) {
+      unawaited(_refreshSqlScopeCounts());
+      return;
+    }
     if (_largeCatalog &&
         !_hasNavFilters &&
         _selectedMenu == 'ALL' &&
@@ -861,7 +1312,9 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
     for (var i = 0; i < _scannedItems.length; i++) {
       final item = _scannedItems[i];
       if (_searchQuery.isNotEmpty) {
-        final hit = item.productName.toLowerCase().contains(q) ||
+        final hit = _shownProductName(item).toLowerCase().contains(q) ||
+            item.productName.toLowerCase().contains(q) ||
+            item.productTitle.toLowerCase().contains(q) ||
             item.itemCode.toLowerCase().contains(q) ||
             item.epc.toLowerCase().contains(q) ||
             item.rfid.toLowerCase().contains(q);
@@ -878,7 +1331,7 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
         continue;
       }
       if (_selectedProducts.isNotEmpty &&
-          !_selectedProducts.contains(_inventoryGroupLabel(item.productName))) {
+          !_selectedProducts.contains(_inventoryGroupLabel(_shownProductName(item)))) {
         continue;
       }
       if (_selectedDesigns.isNotEmpty &&
@@ -937,7 +1390,9 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
     for (var i = 0; i < _scannedItems.length; i++) {
       final item = _scannedItems[i];
       if (_searchQuery.isNotEmpty) {
-        final hit = item.productName.toLowerCase().contains(q) ||
+        final hit = _shownProductName(item).toLowerCase().contains(q) ||
+            item.productName.toLowerCase().contains(q) ||
+            item.productTitle.toLowerCase().contains(q) ||
             item.itemCode.toLowerCase().contains(q) ||
             item.epc.toLowerCase().contains(q) ||
             item.rfid.toLowerCase().contains(q);
@@ -948,7 +1403,7 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
         continue;
       }
       if (_selectedProducts.isNotEmpty &&
-          !_selectedProducts.contains(_inventoryGroupLabel(item.productName))) {
+          !_selectedProducts.contains(_inventoryGroupLabel(_shownProductName(item)))) {
         continue;
       }
       if (_selectedDesigns.isNotEmpty &&
@@ -965,6 +1420,10 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
   }
 
   Future<void> _rebuildDisplayCacheChunked() async {
+    if (_sqlCatalog) {
+      await _rebuildSqlDisplayCache();
+      return;
+    }
     final epoch = ++_displayCacheEpoch;
     final filteredItems = await _getFilteredScopeItemsChunked();
     if (!mounted || epoch != _displayCacheEpoch) return;
@@ -1028,7 +1487,7 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
     if (_cachedFilteredItems == null || _cachedGroupedBuckets == null) {
       _cachedFilteredItems ??= const [];
       _cachedGroupedBuckets ??= const [];
-      if (_largeCatalog) {
+      if (_sqlCatalog || _largeCatalog) {
         _scheduleLargeDisplayRefresh();
         return;
       }
@@ -1093,7 +1552,7 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
     final label = _currentLevel == 'Category'
         ? _inventoryGroupLabel(item.category)
         : (_currentLevel == 'Product'
-            ? _inventoryGroupLabel(item.productName)
+            ? _inventoryGroupLabel(_shownProductName(item))
             : _inventoryGroupLabel(item.design));
     for (final bucket in buckets) {
       if (bucket.label != label) continue;
@@ -1142,11 +1601,12 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
 
   /// Active visible/filtered catalog for this screen (Display / Counter / Branch / Box / Exhibition / Filter).
   bool _allCatalogItemsMatched() {
-    if (_scannedItems.isEmpty || _selectedMenu == 'UNLABELLED') return false;
+    if (!_hasCatalog || _selectedMenu == 'UNLABELLED') return false;
     if (!_hasNavFilters && _selectedMenu == 'ALL' && !_dateListActive) {
       return _allUnmatchedCount <= 0;
     }
     if (_scopeUnmatchedRemaining > 0) return false;
+    if (_sqlCatalog) return _cachedTotalCount > 0;
     final scope = _getDisplayScopeItems();
     if (scope.isEmpty) return false;
     for (final item in scope) {
@@ -1177,7 +1637,7 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
         return;
       }
       _needsAutoStopCheck = false;
-      if (_scannedItems.isEmpty) return;
+      if (!_hasCatalog) return;
       _stopScanning();
       _showToast(context.sRead.allItemsMatchedScanStopped);
       return;
@@ -1285,7 +1745,7 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
           _checkAutoStopScan();
         } else if (!_isUartRfidHandheld &&
             _scopeUnmatchedRemaining <= 0 &&
-            _scannedItems.isNotEmpty &&
+            _hasCatalog &&
             _selectedMenu != 'UNLABELLED') {
           _needsAutoStopCheck = true;
           _checkAutoStopScan();
@@ -1298,6 +1758,11 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
               _scannedItems.isNotEmpty &&
               _selectedMenu != 'UNLABELLED');
       final inScope = hitSet(_filteredDbEpcSet);
+      if (_sqlCatalog) {
+        _enqueueSqlLookup(scannedEpc);
+        return;
+      }
+
       final masterIndex = _epcToMasterIndex[scannedEpc] ??
           (altEpc != null ? _epcToMasterIndex[altEpc] : null);
 
@@ -1400,7 +1865,7 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
       _showToast(context.sRead.pleaseWaitItemsLoading);
       return;
     }
-    if (_scannedItems.isEmpty && _selectedMenu != 'UNLABELLED') {
+    if (!_hasCatalog && _selectedMenu != 'UNLABELLED') {
       _showToast(context.sRead.noItemsInCurrentScope);
       return;
     }
@@ -1409,7 +1874,7 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
     // before the radio starts; that walk was stopping the reader.
     if (_isUartRfidHandheld &&
         _cachedFilteredItems != null &&
-        _scannedItems.isNotEmpty &&
+        _hasCatalog &&
         _selectedMenu != 'UNLABELLED' &&
         _scopeUnmatchedRemaining <= 0) {
       _showToast(context.sRead.allItemsMatchedScanStopped);
@@ -1435,7 +1900,7 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
 
       if (_selectedMenu == 'UNLABELLED') {
         _filteredDbEpcSet = {};
-      } else if (_filteredDbEpcSet.isEmpty) {
+      } else if (_filteredDbEpcSet.isEmpty && !_sqlCatalog) {
         // Warm keys in background — do not block UART start.
         unawaited(_setFilteredItemsForScanChunked());
       }
@@ -1505,8 +1970,8 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
     if (fromSave) return;
     // Large catalogs: release the reader immediately. Walking every row
     // inside this callback is what made Stop show "isn't responding".
-    if (_scannedItems.length > 4000) {
-      final incomplete = fromUser && _scannedItems.isNotEmpty && _allUnmatchedCount > 0;
+    if (_sqlCatalog || _scannedItems.length > 4000) {
+      final incomplete = fromUser && _hasCatalog && _allUnmatchedCount > 0;
       setState(() {
         _isScanning = false;
         _showResumeOnScanButton = incomplete;
@@ -1533,6 +1998,12 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
 
   Future<void> _refreshStoppedLargeCatalog(int epoch) async {
     if (!mounted || epoch != _scanEpoch) return;
+    if (_sqlCatalog) {
+      await _rebuildSqlDisplayCache();
+      if (!mounted || epoch != _scanEpoch) return;
+      setState(() {});
+      return;
+    }
     var unmatchedLeft = 0;
     for (var i = 0; i < _scannedItems.length; i++) {
       if (_scannedItems[i].currentScannedStatus != 'Matched') unmatchedLeft++;
@@ -1573,7 +2044,7 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
       unawaited(_stopScanning());
     }
     final dateMode = _stockTakingDate != null;
-    final largeCatalog = _scannedItems.length > 4000;
+    final largeCatalog = _sqlCatalog || _scannedItems.length > 4000;
     setState(() {
       _showResumeOnScanButton = false;
       _sessionMatchedKeys.clear();
@@ -1602,7 +2073,9 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
           ? _scannedItems
               .where((item) => item.currentScannedStatus != 'Matched')
               .length
-          : (dateMode ? _allUnmatchedCount : _scannedItems.length);
+          : (dateMode
+              ? _allUnmatchedCount
+              : (_sqlCatalog ? _catalogCount : _scannedItems.length));
       _selectedCategories.clear();
       _selectedProducts.clear();
       _selectedDesigns.clear();
@@ -1635,6 +2108,21 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
   }
 
   Future<void> _finishLargeReset(bool dateMode) async {
+    if (_sqlCatalog) {
+      if (!dateMode) {
+        _sqlMatchedById.clear();
+      } else {
+        _sqlMatchedById.removeWhere((_, item) => _statusForItem(item) != 'Matched');
+      }
+      await _rebuildSqlDisplayCache();
+      if (!mounted) return;
+      setState(() {
+        _allUnmatchedCount = dateMode
+            ? _allUnmatchedCount
+            : _catalogCount;
+      });
+      return;
+    }
     var unmatched = 0;
     for (var i = 0; i < _scannedItems.length; i++) {
       final status = dateMode ? _statusForItem(_scannedItems[i]) : 'Unmatched';
@@ -1728,6 +2216,10 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
   }
 
   Future<void> _resumeLargeScan() async {
+    if (_sqlCatalog) {
+      await _resumeSqlScan();
+      return;
+    }
     if (_stockTakingDate != null) {
       _matchedEpcSet
         ..clear()
@@ -1770,6 +2262,49 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
       _selectedDesign = null;
     });
     await _rebuildDisplayCacheChunked();
+    if (!mounted) return;
+    setState(() {});
+    _showToast(context.sRead.previousScanRestored);
+  }
+
+  Future<void> _resumeSqlScan() async {
+    _matchedEpcSet.clear();
+    _sqlMatchedById.clear();
+    int? afterBulkItemId;
+    int? afterId;
+    while (true) {
+      final page = await _db.getScanDisplayScopedItemsPaged(
+        limit: 800,
+        filterType: _sqlFilterType,
+        filterValue: _sqlFilterValue,
+        previouslyScannedOnly: true,
+        afterBulkItemId: afterBulkItemId,
+        afterId: afterId,
+      );
+      if (page.isEmpty) break;
+      for (final bulk in page) {
+        final item = ScannedBulkItem(bulk, 'Matched');
+        if (bulk.bulkItemId > 0) _sqlMatchedById[bulk.bulkItemId] = item;
+        for (final key in item.matchKeys) {
+          _matchedEpcSet.add(key);
+        }
+      }
+      final last = page.last;
+      afterBulkItemId = last.bulkItemId;
+      afterId = last.id ?? 0;
+      await Future<void>.delayed(const Duration(milliseconds: 1));
+      if (!mounted) return;
+      if (page.length < 800) break;
+    }
+    if (!mounted) return;
+    setState(() {
+      _selectedMenu = _isMissingStocksMode ? 'UNMATCHED' : 'ALL';
+      _currentLevel = 'Category';
+      _selectedCategory = null;
+      _selectedProduct = null;
+      _selectedDesign = null;
+    });
+    await _rebuildSqlDisplayCache();
     if (!mounted) return;
     setState(() {});
     _showToast(context.sRead.previousScanRestored);
@@ -1919,11 +2454,16 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
     // Apply Unmatched Search ticks first, then take the session rows.
     // Previously matched Inventory items are not in the search list.
     _syncMatchedFromUnmatchedSearch();
-    final saveItems = await _itemsForCurrentSaveChunked();
+    final sqlSearchKeys = UnmatchedSearchCatalog.instance.screenKeys;
+    final saveItems = _sqlCatalog
+        ? const <ScannedBulkItem>[]
+        : await _itemsForCurrentSaveChunked();
     if (!mounted) return;
     UnmatchedSearchCatalog.instance.screenKeys = null;
-    await _syncItemStatusesFromMatchedSetChunked();
-    if (!mounted) return;
+    if (!_sqlCatalog) {
+      await _syncItemStatusesFromMatchedSetChunked();
+      if (!mounted) return;
+    }
 
     final viewModel = Provider.of<ProductViewModel>(context, listen: false);
     final dashboardViewModel = Provider.of<DashboardViewModel>(context, listen: false);
@@ -1987,8 +2527,7 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
       await jsonWriter.open(employee.clientCode!);
       String? jsonPath;
       try {
-      for (var i = 0; i < saveItems.length; i++) {
-        final item = saveItems[i];
+      Future<void> writeSaveItem(ScannedBulkItem item) async {
         // Statuses were synced once above. Rebuilding match keys for every
         // row is what made a 50k Save sit on the spinner.
         final isMatched = item.currentScannedStatus == 'Matched';
@@ -1997,17 +2536,17 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
           localRows++;
           if (isMatched) {
             matchedIds.add(bulkItemId);
-          } else {
+          } else if (!_sqlCatalog) {
             unmatchedIds.add(bulkItemId);
           }
         }
 
         final code = item.itemCode.trim();
-        if (code.isEmpty) continue;
+        if (code.isEmpty) return;
         final dedupeKey = (item.epc.trim().isNotEmpty ? item.epc : code)
             .trim()
             .toUpperCase();
-        if (dedupeKey.isEmpty || !seenKeys.add(dedupeKey)) continue;
+        if (dedupeKey.isEmpty || !seenKeys.add(dedupeKey)) return;
 
         if (isMatched) {
           matchedUpload++;
@@ -2035,11 +2574,33 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
           'CompanyId': 0,
           'BranchId': isWholesale ? item.branchId : sendBranchId,
         });
+      }
 
-        // Keep UI responsive on large inventories (1L+).
-        if (i > 0 && i % 800 == 0) {
-          await Future<void>.delayed(const Duration(milliseconds: 1));
-          if (!mounted) return;
+      if (_sqlCatalog) {
+        final include = <String>{};
+        if (sqlSearchKeys != null) {
+          include.addAll(_searchEntrySessionKeys);
+          for (final key in sqlSearchKeys) {
+            final norm = _normalizeInventoryScanKey(key);
+            if (norm.isNotEmpty) include.add(norm);
+            final stripped = stripScanKey00(norm);
+            if (stripped.isNotEmpty) include.add(stripped);
+          }
+        }
+        await _forEachSqlScopedItem((item) async {
+          if (sqlSearchKeys != null &&
+              !item.matchKeys.any(include.contains)) {
+            return;
+          }
+          await writeSaveItem(item);
+        });
+      } else {
+        for (var i = 0; i < saveItems.length; i++) {
+          await writeSaveItem(saveItems[i]);
+          if (i > 0 && i % 800 == 0) {
+            await Future<void>.delayed(const Duration(milliseconds: 1));
+            if (!mounted) return;
+          }
         }
       }
 
@@ -2079,7 +2640,25 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
             : (sendBranchName.isNotEmpty ? sendBranchName : null),
         deviceCode: deviceCode,
       );
-      if (matchedIds.isNotEmpty || unmatchedIds.isNotEmpty) {
+      if (_sqlCatalog && sqlSearchKeys == null) {
+        unawaited(() async {
+          await _db.markScanScopeUnmatched(
+            filterType: _sqlFilterType,
+            filterValue: _sqlFilterValue,
+            categories: List<String>.from(_selectedCategories),
+            products: List<String>.from(_selectedProducts),
+            designs: List<String>.from(_selectedDesigns),
+            searchQuery: _searchQuery,
+            useProductTitleNames: _useProductTitle,
+          );
+          if (matchedIds.isNotEmpty) {
+            await viewModel.saveScanStatusIds(
+              matched: matchedIds,
+              unmatched: const [],
+            );
+          }
+        }());
+      } else if (matchedIds.isNotEmpty || unmatchedIds.isNotEmpty) {
         unawaited(viewModel.saveScanStatusIds(
           matched: matchedIds,
           unmatched: unmatchedIds,
@@ -2188,6 +2767,7 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
     if (_isPrinting) return;
     final s = context.sRead;
     final unmatched = _selectedMenu == 'UNMATCHED';
+    final useProductTitle = ClientItemDisplay.usesProductTitleFor(context);
 
     setState(() => _isPrinting = true);
     await Future<void>.delayed(Duration.zero);
@@ -2204,16 +2784,21 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
         scopeLabel: scopeLabel,
         writeRows: (emit) async {
           var n = 0;
-          for (final item in _getNavScopeItems()) {
+          Future<void> emitItem(ScannedBulkItem item) async {
             final isUnmatched = item.currentScannedStatus == 'Unmatched';
-            if (unmatched ? !isUnmatched : isUnmatched) continue;
+            if (unmatched ? !isUnmatched : isUnmatched) return;
             await emit([
               item.counterName,
               item.category,
-              item.productName,
+              _shownProductName(item),
               item.purity,
               item.rfid.isNotEmpty ? item.rfid : item.epc,
-              item.itemCode,
+              ClientItemDisplay.value(
+                useProductTitle: useProductTitle,
+                itemCode: item.itemCode,
+                productTitle: item.productTitle,
+                productName: item.productName,
+              ),
               '${item.originalBulkItem.pcs <= 0 ? 1 : item.originalBulkItem.pcs}',
               item.grossWeight,
               item.originalBulkItem.stoneWeight,
@@ -2225,6 +2810,14 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
             if (n % 400 == 0) {
               await Future<void>.delayed(Duration.zero);
               if (!mounted) return;
+            }
+          }
+
+          if (_sqlCatalog) {
+            await _forEachSqlScopedItem(emitItem);
+          } else {
+            for (final item in _getNavScopeItems()) {
+              await emitItem(item);
             }
           }
         },
@@ -2254,27 +2847,33 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
     }
     // Same drill-down as unmatchedCount (category/product/design),
     // not the full stock list — otherwise other categories leak in.
-    final scope = _getNavScopeItems();
     final catalog = UnmatchedSearchCatalog.instance;
     catalog.clear();
     final seenIds = <String>{};
-    for (var i = 0; i < scope.length; i++) {
-      final item = scope[i];
-      if (item.currentScannedStatus != 'Unmatched') {
-        continue;
-      }
-      if (!_claimUnmatchedIdentity(seenIds, item)) continue;
+    Future<void> addUnmatched(ScannedBulkItem item) async {
+      if (item.currentScannedStatus != 'Unmatched') return;
+      if (!_claimUnmatchedIdentity(seenIds, item)) return;
       catalog.items.add(SearchItem(
         epc: item.epc,
         itemCode: item.itemCode,
-        productName: item.productName,
+        productName: _shownProductName(item),
+        productTitle: item.productTitle,
         rfid: item.rfid,
         tid: item.originalBulkItem.tid,
         hex: item.originalBulkItem.box,
       ));
-      if (i > 0 && i % 600 == 0) {
-        await Future<void>.delayed(Duration.zero);
-        if (!mounted) return;
+    }
+
+    if (_sqlCatalog) {
+      await _forEachSqlScopedItem(addUnmatched);
+    } else {
+      final scope = _getNavScopeItems();
+      for (var i = 0; i < scope.length; i++) {
+        await addUnmatched(scope[i]);
+        if (i > 0 && i % 600 == 0) {
+          await Future<void>.delayed(Duration.zero);
+          if (!mounted) return;
+        }
       }
     }
     if (!mounted) {
@@ -2477,7 +3076,9 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
     if (_searchQuery.isNotEmpty) {
       final q = _searchQuery.toLowerCase();
       list = list.where((i) {
-        return i.productName.toLowerCase().contains(q) ||
+        return _shownProductName(i).toLowerCase().contains(q) ||
+            i.productName.toLowerCase().contains(q) ||
+            i.productTitle.toLowerCase().contains(q) ||
             i.itemCode.toLowerCase().contains(q) ||
             i.epc.toLowerCase().contains(q) ||
             i.rfid.toLowerCase().contains(q);
@@ -2491,7 +3092,7 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
     }
     if (_selectedProducts.isNotEmpty) {
       list = list
-          .where((i) => _selectedProducts.contains(_inventoryGroupLabel(i.productName)))
+          .where((i) => _selectedProducts.contains(_inventoryGroupLabel(_shownProductName(i))))
           .toList();
     }
     if (_selectedDesigns.isNotEmpty) {
@@ -2511,7 +3112,7 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
       return false;
     }
     if (_selectedProducts.isNotEmpty &&
-        !_selectedProducts.contains(_inventoryGroupLabel(item.productName))) {
+        !_selectedProducts.contains(_inventoryGroupLabel(_shownProductName(item)))) {
       return false;
     }
     if (_selectedDesigns.isNotEmpty &&
@@ -2561,7 +3162,7 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
       if (_currentLevel == 'Category') {
         key = _inventoryGroupLabel(item.category);
       } else if (_currentLevel == 'Product') {
-        key = _inventoryGroupLabel(item.productName);
+        key = _inventoryGroupLabel(_shownProductName(item));
       } else if (_currentLevel == 'Design') {
         key = _inventoryGroupLabel(item.design);
       }
@@ -2587,7 +3188,7 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
     for (var i = 0; i < items.length; i++) {
       final item = items[i];
       final key = _currentLevel == 'Product'
-          ? _inventoryGroupLabel(item.productName)
+          ? _inventoryGroupLabel(_shownProductName(item))
           : (_currentLevel == 'Design'
               ? _inventoryGroupLabel(item.design)
               : _inventoryGroupLabel(item.category));
@@ -2624,7 +3225,7 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
       var gross = 0.0;
       var matchedWt = 0.0;
       for (final bucket in groupedBuckets) {
-        total += bucket.items.length;
+        total += bucket.qty;
         matched += bucket.matchedQty;
         gross += bucket.totalWt;
         matchedWt += bucket.matchedWt;
@@ -2693,8 +3294,16 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
                   ),
                 ),
                 const SizedBox(height: 16),
-                _buildInfoRow(s.productName, item.productName),
-                _buildInfoRow(s.itemCode, item.itemCode),
+                _buildInfoRow(s.productName, ClientItemDisplay.productNameForBulk(context, item)),
+                _buildInfoRow(
+                  ClientItemDisplay.header(context, s.itemCode),
+                  ClientItemDisplay.valueFor(
+                    context,
+                    itemCode: item.itemCode,
+                    productTitle: item.productTitle,
+                    productName: item.productName,
+                  ),
+                ),
                 _buildInfoRow(s.fieldRfidCode, item.rfid),
                 _buildInfoRow(
                   s.colEpc,
@@ -2744,6 +3353,8 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
   double _csvMrp(double raw) => raw.isFinite ? raw : 0.0;
 
   Future<String> _generateCsvString({String? listFilter}) async {
+    final codeHeader = ClientItemDisplay.header(context, 'Item Code');
+    final useProductTitle = ClientItemDisplay.usesProductTitleFor(context);
     final buffer = StringBuffer();
     final filter = (listFilter ?? _selectedMenu).trim().toUpperCase();
     final includeMatched = filter != 'UNMATCHED';
@@ -2772,12 +3383,12 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
     ]);
 
     final groups = <String, _ItemSummaryAcc>{};
-    for (var i = 0; i < _scannedItems.length; i++) {
-      final item = _scannedItems[i];
-      final key = '${item.counterName}_${item.category}_${item.productName}';
+    Future<void> addSummary(ScannedBulkItem item) async {
+      final shownName = _shownProductName(item);
+      final key = '${item.counterName}_${item.category}_$shownName';
       final g = groups.putIfAbsent(
         key,
-        () => _ItemSummaryAcc(item.counterName, item.category, item.productName),
+        () => _ItemSummaryAcc(item.counterName, item.category, shownName),
       );
       final gwt = _csvWeight(item.grossWeight);
       final nwt = _csvWeight(item.netWeight);
@@ -2795,8 +3406,16 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
         g.matchSwt += swt;
         g.matchMrp += mrp;
       }
-      if (i > 0 && i % 800 == 0) {
-        await Future<void>.delayed(const Duration(milliseconds: 1));
+    }
+
+    if (_sqlCatalog) {
+      await _forEachSqlScopedItem(addSummary);
+    } else {
+      for (var i = 0; i < _scannedItems.length; i++) {
+        await addSummary(_scannedItems[i]);
+        if (i > 0 && i % 800 == 0) {
+          await Future<void>.delayed(const Duration(milliseconds: 1));
+        }
       }
     }
 
@@ -2882,25 +3501,40 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
     writeRow(["Unmatched Items"]);
     writeRow([
       "Counter Name", "Category", "Product", "Purity",
-      "Barcode No", "Item Code", "Pieces",
+      "Barcode No", codeHeader, "Pieces",
       "Gross Wt", "Stone Wt", "Net Wt", "MRP", "Status"
     ]);
 
     var csvRows = 0;
-    for (final item in _scannedItems) {
+    Future<void> addUnmatchedCsv(ScannedBulkItem item) async {
       if (item.currentScannedStatus != 'Unmatched' ||
           !_itemInSelectedMailScope(item)) {
-        continue;
+        return;
       }
       writeRow([
-        item.counterName, item.category, item.productName, item.purity,
-        item.rfid, item.itemCode, item.originalBulkItem.pcs,
+        item.counterName, item.category, _shownProductName(item), item.purity,
+        item.rfid,
+        ClientItemDisplay.value(
+          useProductTitle: useProductTitle,
+          itemCode: item.itemCode,
+          productTitle: item.productTitle,
+          productName: item.productName,
+        ),
+        item.originalBulkItem.pcs,
         item.grossWeight, item.originalBulkItem.stoneWeight, item.netWeight,
         item.originalBulkItem.mrp, "Not Found"
       ]);
       csvRows++;
       if (csvRows % 800 == 0) {
         await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+    }
+
+    if (_sqlCatalog) {
+      await _forEachSqlScopedItem(addUnmatchedCsv);
+    } else {
+      for (final item in _scannedItems) {
+        await addUnmatchedCsv(item);
       }
     }
 
@@ -2912,22 +3546,37 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
     writeRow(["Matched Items"]);
     writeRow([
       "Counter Name", "Category", "Product", "Purity",
-      "Barcode No", "Item Code", "Pieces",
+      "Barcode No", codeHeader, "Pieces",
       "Gross Wt", "Stone Wt", "Net Wt", "MRP", "Status"
     ]);
 
     var csvRows = 0;
-    for (final item in _scannedItems) {
-      if (item.currentScannedStatus != 'Matched') continue;
+    Future<void> addMatchedCsv(ScannedBulkItem item) async {
+      if (item.currentScannedStatus != 'Matched') return;
       writeRow([
-        item.counterName, item.category, item.productName, item.purity,
-        item.rfid, item.itemCode, item.originalBulkItem.pcs,
+        item.counterName, item.category, _shownProductName(item), item.purity,
+        item.rfid,
+        ClientItemDisplay.value(
+          useProductTitle: useProductTitle,
+          itemCode: item.itemCode,
+          productTitle: item.productTitle,
+          productName: item.productName,
+        ),
+        item.originalBulkItem.pcs,
         item.grossWeight, item.originalBulkItem.stoneWeight, item.netWeight,
         item.originalBulkItem.mrp, "Found"
       ]);
       csvRows++;
       if (csvRows % 800 == 0) {
         await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+    }
+
+    if (_sqlCatalog) {
+      await _forEachSqlScopedItem(addMatchedCsv);
+    } else {
+      for (final item in _scannedItems) {
+        await addMatchedCsv(item);
       }
     }
     }
@@ -3412,20 +4061,20 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
     List<ScannedBulkItem> filteredItems,
     List<_GroupBucket> groupedBuckets,
   ) {
-    if (_isLoadingItems && _scannedItems.isEmpty) {
+    if (_isLoadingItems && !_hasCatalog) {
       return const Center(
         child: CircularProgressIndicator(color: Color(0xFF5231A7)),
       );
     }
 
-    if (_scannedItems.isEmpty &&
+    if (!_hasCatalog &&
         _unlabelledEpcs.isEmpty &&
         !_isLoadingItems) {
       return _buildEmptyState();
     }
 
     final showLoaderOverlay =
-        (_isLoadingItems || _isSaving) && _scannedItems.isNotEmpty;
+        (_isLoadingItems || _isSaving) && _hasCatalog;
     if (_showBothDateLists &&
         (_currentLevel == 'DesignItems' || _selectedMenu != 'UNLABELLED')) {
       return _buildBothDateLists(filteredItems, showLoaderOverlay);
@@ -3438,6 +4087,11 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
               ? filteredItems.length
               : groupedBuckets.length,
           itemBuilder: (context, index) {
+            if (_sqlCatalog &&
+                (_currentLevel == 'DesignItems' || _selectedMenu == 'UNLABELLED') &&
+                index >= filteredItems.length - 12) {
+              unawaited(_loadMoreSqlItems());
+            }
             if (_currentLevel == 'DesignItems' || _selectedMenu == 'UNLABELLED') {
               final item = filteredItems[index];
               return _buildDesignItemRow(item);
@@ -4397,6 +5051,8 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
         'unmatched=${unmatchedRaw.length} shown=${scanned.length}',
       );
       _captureCatalogIfNeeded();
+      _restoreSqlAfterDate = _sqlCatalog;
+      _sqlCatalog = false;
       _installDateItems(
         scanned,
         showMatched: showMatched,
@@ -4443,6 +5099,29 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
     if (snap == null) {
       _matchedEpcSet.clear();
       await _loadItems();
+      return;
+    }
+
+    if (_restoreSqlAfterDate || (_catalogCount > _sqlCatalogThreshold && snap.items.isEmpty)) {
+      _restoreSqlAfterDate = false;
+      final restoredKeys = Set<String>.from(snap.matchedKeys);
+      final restoredMatched = Map<int, ScannedBulkItem>.from(_sqlMatchedById);
+      await _loadSqlCatalog(_catalogCount);
+      if (!mounted) return;
+      _matchedEpcSet
+        ..clear()
+        ..addAll(restoredKeys);
+      _sqlMatchedById
+        ..clear()
+        ..addAll(restoredMatched);
+      setState(() {
+        _selectedMenu = snap.selectedMenu;
+        _currentLevel = snap.currentLevel;
+        _showResumeOnScanButton = snap.showResume;
+      });
+      await _rebuildSqlDisplayCache();
+      if (!mounted) return;
+      setState(() {});
       return;
     }
 
@@ -4527,15 +5206,15 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
         children: [
           _buildFilterButton(
             label: catLabel,
-            onTap: () => _openFilterSelectionDialog('Category'),
+            onTap: () => unawaited(_openFilterSelectionDialog('Category')),
           ),
           _buildFilterButton(
             label: prodLabel,
-            onTap: () => _openFilterSelectionDialog('Product'),
+            onTap: () => unawaited(_openFilterSelectionDialog('Product')),
           ),
           _buildFilterButton(
             label: designLabel,
-            onTap: () => _openFilterSelectionDialog('Design'),
+            onTap: () => unawaited(_openFilterSelectionDialog('Design')),
           ),
         ],
       ),
@@ -4582,34 +5261,62 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
     );
   }
 
-  void _openFilterSelectionDialog(String filterType) {
+  Future<void> _openFilterSelectionDialog(String filterType) async {
     final s = context.sRead;
     List<String> items = [];
     List<String> selected = [];
 
-    final allCategories = _scannedItems
-        .map((i) => _inventoryGroupLabel(i.category))
-        .toSet()
-        .toList();
+    late final List<String> allCategories;
+    late final List<String> allProducts;
+    late final List<String> allDesigns;
+    if (_sqlCatalog) {
+      allCategories = await _db.getScanDisplayDistinctLabels(
+        level: 'Category',
+        filterType: _sqlFilterType,
+        filterValue: _sqlFilterValue,
+        useProductTitleNames: _useProductTitle,
+      );
+      allProducts = await _db.getScanDisplayDistinctLabels(
+        level: 'Product',
+        filterType: _sqlFilterType,
+        filterValue: _sqlFilterValue,
+        categories: List<String>.from(_selectedCategories),
+        useProductTitleNames: _useProductTitle,
+      );
+      allDesigns = await _db.getScanDisplayDistinctLabels(
+        level: 'Design',
+        filterType: _sqlFilterType,
+        filterValue: _sqlFilterValue,
+        categories: List<String>.from(_selectedCategories),
+        products: List<String>.from(_selectedProducts),
+        useProductTitleNames: _useProductTitle,
+      );
+      if (!mounted) return;
+    } else {
+      allCategories = _scannedItems
+          .map((i) => _inventoryGroupLabel(i.category))
+          .toSet()
+          .toList();
 
-    final allProducts = _scannedItems
-        .where((i) =>
-            _selectedCategories.isEmpty ||
-            _selectedCategories.contains(_inventoryGroupLabel(i.category)))
-        .map((i) => _inventoryGroupLabel(i.productName))
-        .toSet()
-        .toList();
+      allProducts = _scannedItems
+          .where((i) =>
+              _selectedCategories.isEmpty ||
+              _selectedCategories.contains(_inventoryGroupLabel(i.category)))
+          .map((i) => _inventoryGroupLabel(_shownProductName(i)))
+          .toSet()
+          .toList();
 
-    final allDesigns = _scannedItems
-        .where((i) =>
-            _selectedCategories.isEmpty ||
-            _selectedCategories.contains(_inventoryGroupLabel(i.category)))
-        .where((i) =>
-            _selectedProducts.isEmpty ||
-            _selectedProducts.contains(_inventoryGroupLabel(i.productName)))
-        .map((i) => _inventoryGroupLabel(i.design))
-        .toSet()
-        .toList();
+      allDesigns = _scannedItems
+          .where((i) =>
+              _selectedCategories.isEmpty ||
+              _selectedCategories.contains(_inventoryGroupLabel(i.category)))
+          .where((i) =>
+              _selectedProducts.isEmpty ||
+              _selectedProducts.contains(_inventoryGroupLabel(_shownProductName(i))))
+          .map((i) => _inventoryGroupLabel(i.design))
+          .toSet()
+          .toList();
+    }
 
     if (filterType == 'Category') {
       items = allCategories;
@@ -4931,7 +5638,7 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
                 children: [
                   _buildHeaderCell(s.fieldDesign, 2.8),
                   _buildHeaderCell(s.rfidNo, 1.8),
-                  _buildHeaderCell(s.itemcode, 1.7),
+                  _buildHeaderCell(ClientItemDisplay.header(context, s.itemcode), 1.7),
                   _buildHeaderCell(s.colGrossWt, 1.7),
                   _buildHeaderCell(s.status, 1.0, isCenter: true),
                 ],
@@ -4976,7 +5683,7 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
 
   Widget _buildGroupRow(_GroupBucket bucket) {
     final label = bucket.label;
-    final qty = bucket.items.length;
+    final qty = bucket.qty;
     final grossWt = bucket.totalWt;
     final mQty = bucket.matchedQty;
     final mWt = bucket.matchedWt;
@@ -5086,7 +5793,15 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
             Expanded(
               flex: 17,
               child: Text(
-                item.itemCode.isNotEmpty ? item.itemCode : '-',
+                () {
+                  final shown = ClientItemDisplay.valueFor(
+                    context,
+                    itemCode: item.itemCode,
+                    productTitle: item.productTitle,
+                    productName: item.productName,
+                  );
+                  return shown.isNotEmpty ? shown : '-';
+                }(),
                 style: AppFonts.poppins(fontSize: 10.5, color: Colors.grey[700]),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import '../../l10n/l10n_extension.dart';
+import '../../utils/client_item_display.dart';
 import '../../utils/pdf_open_util.dart';
 
 /// Quotation PDF — same layout as Sparkle Kotlin GenerateQuotationPdf.
@@ -38,6 +39,8 @@ Future<void> printQuotationPdf({
 
     final qNo = quotation['QuotationNo']?.toString() ?? '';
     final items = (quotation['QuotationItem'] as List? ?? []).cast<dynamic>();
+    final useProductTitle = ClientItemDisplay.usesProductTitleFor(context);
+    final codeHeader = ClientItemDisplay.header(context, 'Item Code');
 
     double totalGross = 0, totalNet = 0, totalStoneWt = 0, totalStoneAmt = 0, totalAmt = 0;
     int totalPcs = 0;
@@ -64,7 +67,12 @@ Future<void> printQuotationPdf({
       totalPcs += pcs;
       parsedRows.add(
         _QRow(
-          itemCode: _dash(m['ItemCode']?.toString() ?? m['DesignName']?.toString()),
+          itemCode: _dash(ClientItemDisplay.value(
+            useProductTitle: useProductTitle,
+            itemCode: m['ItemCode']?.toString() ?? m['DesignName']?.toString() ?? '',
+            productTitle: m['ProductTitle']?.toString(),
+            productName: m['ProductName']?.toString(),
+          )),
           rfid: _dash(m['RFIDCode']?.toString() ?? m['TidValue']?.toString()),
           gross: _fmtWt(gwt),
           net: _fmtWt(nwt),
@@ -88,7 +96,7 @@ Future<void> printQuotationPdf({
           final tableChildren = <pw.TableRow>[
             pw.TableRow(
               children: [
-                _qCell('Item Code', header: true, align: pw.TextAlign.left),
+                _qCell(codeHeader, header: true, align: pw.TextAlign.left),
                 _qCell('RFID', header: true, align: pw.TextAlign.left),
                 _qCell('Gr Wt', header: true),
                 _qCell('Nt Wt', header: true),

@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import '../models/product_master.dart';
 import '../services/api_service.dart';
 import '../services/pref_service.dart';
+import '../utils/client_item_display.dart';
 import '../utils/user_facing_error.dart';
 
 class SingleProductViewModel extends ChangeNotifier {
@@ -63,6 +64,7 @@ class SingleProductViewModel extends ChangeNotifier {
       _categories = (results[2] as List).map((e) => CategoryModel.fromJson(e as Map<String, dynamic>)).toList();
       _categories = _sortCategoriesGoldSilverDiamond(_categories);
       _products = (results[3] as List).map((e) => ProductMasterModel.fromJson(e as Map<String, dynamic>)).toList();
+      ClientItemDisplay.rememberMasterProducts(_products);
       _designs = (results[4] as List).map((e) => DesignModel.fromJson(e as Map<String, dynamic>)).toList();
       _purities = (results[5] as List).map((e) => PurityModel.fromJson(e as Map<String, dynamic>)).toList();
     } catch (e) {

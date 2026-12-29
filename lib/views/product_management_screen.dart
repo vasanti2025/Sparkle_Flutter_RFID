@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import '../l10n/l10n_extension.dart';
 import '../services/db_service.dart';
 import '../services/excel_product_service.dart';
+import '../services/pref_service.dart';
 import '../viewmodels/product_view_model.dart';
 import '../utils/user_facing_error.dart';
 import '../viewmodels/bulk_product_view_model.dart';
@@ -31,6 +32,7 @@ class _ProductManagementScreenState extends State<ProductManagementScreen> {
     _vm!.addListener(_onVmChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      _onVmChanged();
       unawaited(context.read<BulkProductViewModel>().loadDropdowns());
     });
   }
@@ -44,6 +46,9 @@ class _ProductManagementScreenState extends State<ProductManagementScreen> {
   void _onVmChanged() {
     if (!mounted || _vm == null) return;
     final viewModel = _vm!;
+    if (viewModel.isLoading) {
+      _dialogShown = false;
+    }
     if (viewModel.syncCompleted && !_dialogShown) {
       _dialogShown = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -66,6 +71,8 @@ class _ProductManagementScreenState extends State<ProductManagementScreen> {
 
   Future<void> _exportExcel(BuildContext context) async {
     final s = context.sRead;
+    final useProductTitle =
+        context.read<PrefService>().showsProductTitleInsteadOfItemCode();
     setState(() => _exporting = true);
     try {
       final db = context.read<DbService>();
@@ -78,7 +85,10 @@ class _ProductManagementScreenState extends State<ProductManagementScreen> {
         }
         return;
       }
-      final file = await ExcelProductService.exportBulkItemsToExcel(items);
+      final file = await ExcelProductService.exportBulkItemsToExcel(
+        items,
+        useProductTitle: useProductTitle,
+      );
       await ExcelProductService.shareExportedFile(file);
     } catch (e) {
       if (mounted) {

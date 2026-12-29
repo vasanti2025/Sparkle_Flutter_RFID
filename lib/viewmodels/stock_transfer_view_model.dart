@@ -10,6 +10,7 @@ import '../services/api_service.dart';
 import '../services/db_service.dart';
 import '../services/label_stock_sync_service.dart';
 import '../services/pref_service.dart';
+import '../utils/client_item_display.dart';
 import '../utils/user_facing_error.dart';
 
 class StockTransferViewModel extends ChangeNotifier {
@@ -452,12 +453,23 @@ class StockTransferViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
+  String _displayProductName(BulkItem item) {
+    return ClientItemDisplay.productNameValue(
+      useProductTitle: _prefService.showsProductTitleInsteadOfItemCode(),
+      productName: item.productName,
+      productTitle: item.productTitle,
+      designName: item.design,
+      productId: item.productId,
+      itemCode: item.itemCode,
+    );
+  }
+
   List<String> filterProductsFor(String? category) {
     var list = filteredItems;
     if (category != null && category.isNotEmpty) {
       list = list.where((i) => i.category.toLowerCase() == category.toLowerCase()).toList();
     }
-    return list.map((e) => e.productName).where((e) => e.isNotEmpty).toSet().toList()..sort();
+    return list.map(_displayProductName).where((e) => e.isNotEmpty).toSet().toList()..sort();
   }
 
   List<String> filterDesignsFor(String? category, String? product) {
@@ -466,7 +478,7 @@ class StockTransferViewModel extends ChangeNotifier {
       list = list.where((i) => i.category.toLowerCase() == category.toLowerCase()).toList();
     }
     if (product != null && product.isNotEmpty) {
-      list = list.where((i) => i.productName.toLowerCase() == product.toLowerCase()).toList();
+      list = list.where((i) => _displayProductName(i).toLowerCase() == product.toLowerCase()).toList();
     }
     return list.map((e) => e.design).where((e) => e.isNotEmpty).toSet().toList()..sort();
   }
@@ -520,7 +532,7 @@ class StockTransferViewModel extends ChangeNotifier {
   }
 
   List<String> get distinctCategories => filteredItems.map((e) => e.category).where((e) => e.isNotEmpty).toSet().toList()..sort();
-  List<String> get distinctProducts => filteredItems.map((e) => e.productName).where((e) => e.isNotEmpty).toSet().toList()..sort();
+  List<String> get distinctProducts => filteredItems.map(_displayProductName).where((e) => e.isNotEmpty).toSet().toList()..sort();
   List<String> get distinctDesigns => filteredItems.map((e) => e.design).where((e) => e.isNotEmpty).toSet().toList()..sort();
 
   List<BulkItem> get displayItems {
@@ -529,7 +541,7 @@ class StockTransferViewModel extends ChangeNotifier {
       list = list.where((i) => i.category.toLowerCase() == appliedCategory!.toLowerCase()).toList();
     }
     if (appliedProduct != null && appliedProduct!.isNotEmpty) {
-      list = list.where((i) => i.productName.toLowerCase() == appliedProduct!.toLowerCase()).toList();
+      list = list.where((i) => _displayProductName(i).toLowerCase() == appliedProduct!.toLowerCase()).toList();
     }
     if (appliedDesign != null && appliedDesign!.isNotEmpty) {
       list = list.where((i) => i.design.toLowerCase() == appliedDesign!.toLowerCase()).toList();
@@ -996,12 +1008,20 @@ class StockTransferViewModel extends ChangeNotifier {
   }
 
   BulkItem _bulkFromLabelled(LabelledStockItem e) {
+    final useProductTitle = _prefService.showsProductTitleInsteadOfItemCode();
+    final title = e.productTitle?.trim() ?? '';
+    final name = e.productName?.trim() ?? '';
+    // Other clients previously stored Title first on labelled transfer rows.
+    final storedName = useProductTitle
+        ? name
+        : (title.isNotEmpty ? title : name);
     return BulkItem.fromMap({
       'bulkItemId': e.id ?? 0,
       'itemCode': e.itemCode ?? '',
       'rfid': e.rfidCode ?? '',
       'epc': e.rfidCode ?? '',
-      'productName': e.productName ?? '',
+      'productName': storedName,
+      'productTitle': title,
       'branchId': e.branchId ?? 0,
       'branchName': e.branchName ?? '',
     });

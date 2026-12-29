@@ -38,6 +38,14 @@ class ProductViewModel extends ChangeNotifier {
   List<String> _skippedItemCodes = [];
   String? _errorMessage;
   StreamSubscription<dynamic>? _syncSubscription;
+  Isolate? _syncIsolate;
+  ReceivePort? _syncReceivePort;
+  ReceivePort? _syncExitPort;
+  Completer<void>? _syncIsolateExited;
+  Timer? _syncWatchdog;
+  int _syncGeneration = 0;
+  bool _syncGotIsolateMessage = false;
+  int _syncStartRetries = 0;
 
   bool get isLoading => _isLoading;
   double get syncProgress => _syncProgress;
@@ -155,7 +163,84 @@ class ProductViewModel extends ChangeNotifier {
     _hasReachedEnd = false;
     _isListLoading = false;
     _listLoadGeneration++;
+    _syncGeneration++;
     resetFiltersWithoutRefresh();
+    unawaited(_stopSyncIsolate(forceKill: true));
+    _dbService.endStockSync();
+    notifyListeners();
+  }
+
+  Future<void> _stopSyncIsolate({bool forceKill = false}) async {
+    _syncWatchdog?.cancel();
+    _syncWatchdog = null;
+    final isolate = _syncIsolate;
+    if (isolate != null && !forceKill) {
+      await _waitForSyncIsolateExit(const Duration(seconds: 4));
+    }
+    await _syncSubscription?.cancel();
+    _syncSubscription = null;
+    try {
+      _syncReceivePort?.close();
+    } catch (_) {}
+    _syncReceivePort = null;
+    try {
+      _syncExitPort?.close();
+    } catch (_) {}
+    _syncExitPort = null;
+    _syncIsolate = null;
+    if (isolate != null && forceKill) {
+      try {
+        isolate.kill(priority: Isolate.immediate);
+      } catch (_) {}
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+    }
+    final exited = _syncIsolateExited;
+    _syncIsolateExited = null;
+    if (exited != null && !exited.isCompleted) exited.complete();
+  }
+
+  Future<void> _waitForSyncIsolateExit(Duration timeout) async {
+    final exited = _syncIsolateExited;
+    if (exited == null) return;
+    try {
+      await exited.future.timeout(timeout);
+    } catch (_) {}
+  }
+
+  void _armSyncWatchdog(int generation) {
+    _syncWatchdog?.cancel();
+    _syncWatchdog = Timer(const Duration(seconds: 20), () {
+      if (generation != _syncGeneration || !_isLoading) return;
+      if (_syncGotIsolateMessage) return;
+      unawaited(_retryOrFailStuckSync(generation));
+    });
+  }
+
+  void _armSyncProgressWatchdog(int generation) {
+    _syncWatchdog?.cancel();
+    _syncWatchdog = Timer(const Duration(seconds: 120), () {
+      if (generation != _syncGeneration || !_isLoading) return;
+      if (_syncProgress > 0) return;
+      unawaited(_retryOrFailStuckSync(generation));
+    });
+  }
+
+  Future<void> _retryOrFailStuckSync(int generation) async {
+    if (generation != _syncGeneration || !_isLoading) return;
+    await _stopSyncIsolate(forceKill: true);
+    _dbService.endStockSync();
+    try {
+      await _dbService.recoverAfterInterruptedSync();
+    } catch (_) {}
+    if (_syncStartRetries < 1) {
+      _syncStartRetries++;
+      _isLoading = false;
+      await syncProducts(force: true);
+      return;
+    }
+    _isLoading = false;
+    _syncStatusText = 'Sync failed';
+    _errorMessage = 'Sync could not start. Please tap Sync Data again.';
     notifyListeners();
   }
 
@@ -188,26 +273,35 @@ class ProductViewModel extends ChangeNotifier {
   Future<void> syncProducts({bool force = false}) async {
     if (_isLoading && !force) return;
     if (_isLoading && force) {
-      await _syncSubscription?.cancel();
-      _syncSubscription = null;
+      await _stopSyncIsolate(forceKill: true);
       _isLoading = false;
+      // Release the stock lock before recovery. Recovery opens SQLite, and
+      // that open waits forever while the previous sync still owns the lock.
+      _dbService.endStockSync();
+      try {
+        await _dbService.recoverAfterInterruptedSync();
+      } catch (_) {}
     }
 
-    await _syncSubscription?.cancel();
-    _syncSubscription = null;
+    await _stopSyncIsolate();
 
+    final generation = ++_syncGeneration;
+    if (!force) _syncStartRetries = 0;
+    _syncGotIsolateMessage = false;
     _isLoading = true;
     _syncProgress = 0.0;
-    _syncStatusText = 'Initializing sync...';
+    _syncStatusText = 'Syncing...';
     _syncTotalCount = 0;
     _syncSyncedCount = 0;
     _syncCompleted = false;
     _skippedItemCodes = [];
     _errorMessage = null;
     notifyListeners();
+    _armSyncWatchdog(generation);
 
     final employee = _prefService.getEmployee();
     if (employee == null) {
+      _syncWatchdog?.cancel();
       _isLoading = false;
       _errorMessage = 'Unable to load user. Please try again.';
       notifyListeners();
@@ -223,9 +317,11 @@ class ProductViewModel extends ChangeNotifier {
     final allowSingleAndWebReusable = _prefService.isWebReusableTagEnabled();
 
     final dbPath = p.join(await getDatabasesPath(), 'sparkle_rfid.db');
+    if (generation != _syncGeneration) return;
     final rootToken = RootIsolateToken.instance;
 
     if (rootToken == null) {
+      _syncWatchdog?.cancel();
       _isLoading = false;
       _errorMessage = 'Failed to fetch RootIsolateToken';
       notifyListeners();
@@ -233,6 +329,10 @@ class ProductViewModel extends ChangeNotifier {
     }
 
     final receivePort = ReceivePort();
+    final exitPort = ReceivePort();
+    _syncReceivePort = receivePort;
+    _syncExitPort = exitPort;
+    _syncIsolateExited = Completer<void>();
     int lastUiUpdateMs = 0;
 
     final params = {
@@ -249,15 +349,21 @@ class ProductViewModel extends ChangeNotifier {
     };
 
     _syncSubscription = receivePort.listen((message) {
-      if (message is! Map<String, dynamic>) return;
-
-      final String status = message['status'] ?? '';
+      if (generation != _syncGeneration) return;
+      if (message is! Map) return;
+      _syncGotIsolateMessage = true;
+      final String status = message['status']?.toString() ?? '';
+      if (status == 'syncing' || status == 'completed' || status == 'error') {
+        _syncWatchdog?.cancel();
+      } else {
+        _armSyncProgressWatchdog(generation);
+      }
 
       switch (status) {
         case 'init':
         case 'rfid':
         case 'downloading':
-          _syncStatusText = message['message'] ?? '';
+          _syncStatusText = _visibleSyncStatus(message['message']?.toString());
           notifyListeners();
           break;
         case 'syncing':
@@ -270,7 +376,7 @@ class ProductViewModel extends ChangeNotifier {
           _syncProgress = total > 0 ? processed / total : 0.0;
           _syncSyncedCount = message['synced'] ?? 0;
           _syncTotalCount = total;
-          _syncStatusText = message['message'] ?? '';
+          _syncStatusText = _visibleSyncStatus(message['message']?.toString());
           notifyListeners();
           break;
         case 'completed':
@@ -281,54 +387,123 @@ class ProductViewModel extends ChangeNotifier {
           _syncProgress = 1.0;
           _syncStatusText = 'Sync completed successfully';
           _skippedItemCodes = List<String>.from(message['skipped'] ?? []);
-          receivePort.close();
-          _syncSubscription?.cancel();
-          _syncSubscription = null;
-          unawaited(_finishSyncConnection(success: true));
+          notifyListeners();
+          unawaited(_finishSyncAfterIsolate(success: true, generation: generation));
           break;
         case 'error':
           _isLoading = false;
-          _errorMessage = UserFacingError.fromMessage(
-            message['message']?.toString(),
-            fallback: 'Unknown error occurred during sync',
-          );
+          _errorMessage = _friendlySyncMessage(message['message']?.toString());
           _syncStatusText = 'Sync failed';
-          receivePort.close();
-          _syncSubscription?.cancel();
-          _syncSubscription = null;
-          unawaited(_finishSyncConnection(success: false));
+          notifyListeners();
+          unawaited(_finishSyncAfterIsolate(success: false, generation: generation));
           break;
       }
     });
 
+    exitPort.listen((_) {
+      final exited = _syncIsolateExited;
+      if (exited != null && !exited.isCompleted) exited.complete();
+      unawaited(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+        if (generation != _syncGeneration || !_isLoading) return;
+        await _retryOrFailStuckSync(generation);
+      }());
+    });
+
     try {
       // Let the sync isolate take exclusive SQLite access (faster bulk insert).
+      // UI queries wait instead of opening a second connection and freezing.
+      await _dbService.acquireStockSync().timeout(const Duration(seconds: 8));
+      if (generation != _syncGeneration) return;
       await _dbService.resetConnection();
-      await Isolate.spawn(SyncIsolate.run, params, debugName: 'productSync');
+      if (generation != _syncGeneration) return;
+      _syncIsolate = await Isolate.spawn(
+        SyncIsolate.run,
+        params,
+        debugName: 'productSync',
+        onExit: exitPort.sendPort,
+      );
+      if (_syncGotIsolateMessage) {
+        _armSyncProgressWatchdog(generation);
+      } else {
+        _armSyncWatchdog(generation);
+      }
     } catch (e) {
+      if (generation != _syncGeneration) return;
+      _syncWatchdog?.cancel();
       _isLoading = false;
       _errorMessage = UserFacingError.fromMessage(
         'Failed to start sync: $e',
         fallback: 'Failed to start sync',
       );
       _syncStatusText = 'Sync failed';
-      receivePort.close();
-      await _syncSubscription?.cancel();
-      _syncSubscription = null;
+      await _stopSyncIsolate(forceKill: true);
+      _dbService.endStockSync();
       try {
-        await _dbService.resetConnection();
+        await _dbService.recoverAfterInterruptedSync();
       } catch (_) {}
       notifyListeners();
     }
   }
 
+  String _visibleSyncStatus(String? message) {
+    final text = (message ?? '').trim();
+    if (text.isEmpty) return 'Syncing...';
+    final lower = text.toLowerCase();
+    if (lower.startsWith('processing ')) return text;
+    if (_syncTotalCount > 0 &&
+        (lower.contains('index') ||
+            lower.contains('database') ||
+            lower.contains('sqlite'))) {
+      return 'Processing $_syncSyncedCount of $_syncTotalCount';
+    }
+    return 'Syncing...';
+  }
+
+  String _friendlySyncMessage(String? message) {
+    final text = (message ?? '').toLowerCase();
+    if (text.contains('database') ||
+        text.contains('sqlite') ||
+        text.contains('locked') ||
+        text.contains('already-closed') ||
+        text.contains('disk i/o')) {
+      return 'Sync could not save stock. Please tap Sync Data again.';
+    }
+    return UserFacingError.fromMessage(
+      message,
+      fallback: 'Unknown error occurred during sync',
+    );
+  }
+
+  Future<void> _finishSyncAfterIsolate({
+    required bool success,
+    required int generation,
+  }) async {
+    await _waitForSyncIsolateExit(const Duration(seconds: 8));
+    if (generation != _syncGeneration) return;
+    final stillRunning = _syncIsolate != null &&
+        !(_syncIsolateExited?.isCompleted ?? true);
+    await _stopSyncIsolate(forceKill: stillRunning);
+    if (stillRunning) {
+      _dbService.endStockSync();
+      try {
+        await _dbService.recoverAfterInterruptedSync();
+      } catch (_) {}
+    }
+    await _finishSyncConnection(success: success && !stillRunning);
+  }
+
   Future<void> _finishSyncConnection({required bool success}) async {
+    _syncWatchdog?.cancel();
     try {
       await _dbService.resetConnection();
+      if (success) _dbService.skipIndexRepairOnNextOpen();
+      _dbService.endStockSync();
       await _dbService.database;
     } catch (e) {
+      _dbService.endStockSync();
       if (!success) {
-        _errorMessage ??= e.toString().replaceFirst('Exception: ', '');
+        _errorMessage ??= _friendlySyncMessage(e.toString());
       }
     }
     if (success) invalidateStockList();
@@ -337,7 +512,7 @@ class ProductViewModel extends ChangeNotifier {
 
   @override
   void dispose() {
-    _syncSubscription?.cancel();
+    unawaited(_stopSyncIsolate(forceKill: true));
     super.dispose();
   }
 
@@ -364,6 +539,7 @@ class ProductViewModel extends ChangeNotifier {
         productName: _selectedProduct,
         design: _selectedDesign,
         purity: _selectedPurity,
+        useProductTitle: _prefService.showsProductTitleInsteadOfItemCode(),
       );
       if (generation != _listLoadGeneration) return;
 
@@ -399,6 +575,7 @@ class ProductViewModel extends ChangeNotifier {
         productName: _selectedProduct,
         design: _selectedDesign,
         purity: _selectedPurity,
+        useProductTitle: _prefService.showsProductTitleInsteadOfItemCode(),
       );
     } catch (_) {
       _filteredTotalCount = _products.length;
@@ -460,7 +637,11 @@ class ProductViewModel extends ChangeNotifier {
     try {
       _skuOptions = await _dbService.getDistinctValues('sku');
       _categoryOptions = await _dbService.getDistinctValues('category');
-      _productOptions = await _dbService.getDistinctValues('productName');
+      if (_prefService.showsProductTitleInsteadOfItemCode()) {
+        _productOptions = await _dbService.getDistinctProductDisplayNames();
+      } else {
+        _productOptions = await _dbService.getDistinctValues('productName');
+      }
       _designOptions = await _dbService.getDistinctValues('design');
       _purityOptions = await _dbService.getDistinctValues('purity');
       notifyListeners();
@@ -477,6 +658,7 @@ class ProductViewModel extends ChangeNotifier {
       category: _selectedCategory,
       productName: _selectedProduct,
       design: _selectedDesign,
+      useProductTitle: _prefService.showsProductTitleInsteadOfItemCode(),
       purity: _selectedPurity,
     );
   }
@@ -773,15 +955,26 @@ class ProductViewModel extends ChangeNotifier {
     );
   }
 
+  Future<int> getScanDisplayItemCount({
+    String? filterType,
+    String? filterValue,
+  }) {
+    return _dbService.getScanDisplayItemCount(
+      filterType: filterType,
+      filterValue: filterValue,
+    );
+  }
+
   /// Paginated load for scan display — yields to UI between pages to avoid hangs.
+  /// Catalogs above 8,000 rows use SQL groups on Inventory instead of this path.
   Future<List<BulkItem>> loadScanDisplayItems({
     String? filterType,
     String? filterValue,
     void Function(int loaded, int total)? onProgress,
   }) async {
     const pageSize = 800;
-    // Keep a 1 lakh catalogue loadable. Pages still yield so the screen stays alive.
-    const maxItems = 120000;
+    // Small catalogues stay in memory. Larger stock is opened from SQLite.
+    const maxItems = 8000;
 
     final total = await _dbService.getScanDisplayItemCount(
       filterType: filterType,

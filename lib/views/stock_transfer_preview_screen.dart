@@ -6,6 +6,7 @@ import '../models/bulk_item.dart';
 import '../models/user_permission.dart';
 import '../services/pref_service.dart';
 import '../viewmodels/stock_transfer_view_model.dart';
+import '../utils/client_item_display.dart';
 import '../utils/user_facing_error.dart';
 import 'widgets/product_form_widgets.dart';
 
@@ -507,7 +508,7 @@ class _StockTransferPreviewScreenState extends State<StockTransferPreviewScreen>
                         ),
                       ),
                       Expanded(flex: 3, child: Text(s.tr('productName'), style: _header())),
-                      Expanded(flex: 2, child: Text(s.tr('itemCodeLabel'), style: _header())),
+                      Expanded(flex: 2, child: Text(ClientItemDisplay.header(context, s.tr('itemCodeLabel')), style: _header())),
                       Expanded(
                         child: Text(s.tr('grossWt'), style: _header(), textAlign: TextAlign.center),
                       ),
@@ -541,7 +542,7 @@ class _StockTransferPreviewScreenState extends State<StockTransferPreviewScreen>
                             Expanded(
                               flex: 3,
                               child: Text(
-                                item.productName,
+                                ClientItemDisplay.productNameForBulk(context, item),
                                 style: _cell(),
                                 maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
@@ -550,7 +551,18 @@ class _StockTransferPreviewScreenState extends State<StockTransferPreviewScreen>
                             Expanded(
                               flex: 2,
                               child: Text(
-                                item.rfid.isNotEmpty ? item.rfid : item.itemCode,
+                                () {
+                                  final shown = ClientItemDisplay.valueFor(
+                                    context,
+                                    itemCode: item.itemCode,
+                                    productTitle: item.productTitle,
+                                    productName: item.productName,
+                                  );
+                                  if (ClientItemDisplay.usesProductTitleFor(context) && shown.trim().isNotEmpty) {
+                                    return shown;
+                                  }
+                                  return item.rfid.isNotEmpty ? item.rfid : item.itemCode;
+                                }(),
                                 style: _cell(),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,

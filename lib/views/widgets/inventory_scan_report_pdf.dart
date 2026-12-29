@@ -11,6 +11,7 @@ import 'package:printing/printing.dart';
 
 import '../../l10n/l10n_extension.dart';
 import '../../utils/app_fonts.dart';
+import '../../utils/client_item_display.dart';
 import '../../utils/pdf_open_util.dart';
 
 /// Writes one report row (no serial — added after isolate sort).
@@ -34,7 +35,7 @@ Future<void> printInventoryScanItemReport({
     s.fieldProduct,
     s.fieldPurity,
     s.fieldRfidCode,
-    s.itemCode,
+    ClientItemDisplay.header(context, s.itemCode),
     s.headerPcs,
     s.colGrossWt,
     s.colStoneWt,

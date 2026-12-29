@@ -201,6 +201,7 @@ class LabelledStockItem {
   final String? rfidCode;
   final int? requestStatus;
   final String? productName;
+  final String? productTitle;
   final String? categoryName;
   final String? branchName;
   final String? grossWeight;
@@ -223,6 +224,7 @@ class LabelledStockItem {
     this.rfidCode,
     this.requestStatus,
     this.productName,
+    this.productTitle,
     this.categoryName,
     this.branchName,
     this.grossWeight,
@@ -255,7 +257,8 @@ class LabelledStockItem {
       requestStatus: parseTransferRequestStatus(
         _jsonPick(json, const ['RequestStatus', 'Status']),
       ),
-      productName: _jsonStr(json, const ['ProductTitle', 'ProductName']),
+      productName: _jsonStr(json, const ['ProductName', 'ProductTitle']),
+      productTitle: _jsonStr(json, const ['ProductTitle']),
       categoryName: _jsonStr(json, const ['CategoryName', 'Category']),
       branchName: _jsonStr(json, const ['BranchName', 'Branch']),
       grossWeight: _jsonStr(json, const ['GrossWeight', 'GrossWt']),

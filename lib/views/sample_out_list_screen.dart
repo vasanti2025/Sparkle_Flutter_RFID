@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import '../l10n/l10n_extension.dart';
 import '../models/sample_out.dart';
 import '../services/pref_service.dart';
+import '../utils/client_item_display.dart';
 import '../utils/nav_perf.dart';
 import '../viewmodels/sample_out_view_model.dart';
 import 'widgets/list_action_icon.dart';
@@ -49,7 +50,14 @@ class _SampleOutListScreenState extends State<SampleOutListScreen> {
   String _productNames(SampleOutModel item) {
     return item.issueItems
         .map((e) {
-          final name = e['ProductName']?.toString() ?? '';
+          final name = ClientItemDisplay.productNameFor(
+            context,
+            productName: e['ProductName']?.toString(),
+            productTitle: e['ProductTitle']?.toString(),
+            designName: e['DesignName']?.toString(),
+            productId: int.tryParse('${e['ProductId'] ?? ''}'),
+            itemCode: e['ItemCode']?.toString(),
+          );
           if (name.isNotEmpty) return name;
           final design = e['DesignName']?.toString() ?? '';
           if (design.isNotEmpty) return design;
@@ -265,7 +273,10 @@ class _SampleOutListScreenState extends State<SampleOutListScreen> {
                     ? item.issueItems
                         .map(
                           (e) => SamplePrintItem(
-                            itemDetails: sampleItemDetailsFromIssue(e),
+                            itemDetails: sampleItemDetailsFromIssue(
+                              e,
+                              useProductTitle: ClientItemDisplay.usesProductTitleFor(context),
+                            ),
                             grossWt: e['GrossWt']?.toString() ?? '0',
                             stoneWt: e['StoneWeight']?.toString() ?? e['StoneWt']?.toString() ?? '0',
                             diamondWt: e['DiamondWeight']?.toString() ?? e['DiamondWt']?.toString() ?? '0',

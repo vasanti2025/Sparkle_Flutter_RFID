@@ -3,6 +3,7 @@ import 'package:google_fonts/google_fonts.dart';
 import '../../l10n/l10n_extension.dart';
 import '../../models/sample_in.dart';
 import '../../models/sample_out.dart';
+import '../../utils/client_item_display.dart';
 import '../../utils/stretch_table_widths.dart';
 import '../../utils/mrp_display.dart';
 
@@ -76,7 +77,7 @@ class SampleInTable extends StatelessWidget {
                         width: scrollWidth,
                         child: Row(
                           children: [
-                            _header('Itemcode', colItemcode),
+                            _header(ClientItemDisplay.header(context, 'Itemcode'), colItemcode),
                             _header('T Wt', colTWt),
                             _header('G.Wt', colGwt),
                             _header('S.Wt', colSwt),
@@ -114,7 +115,21 @@ class SampleInTable extends StatelessWidget {
                             color: index.isEven ? const Color(0xFFF4F4F4) : Colors.white,
                             child: Row(
                               children: [
-                                _cell(issue['ProductName']?.toString() ?? '-', colProduct, alignLeft: true),
+                                _cell(
+                                  () {
+                                    final name = ClientItemDisplay.productNameFor(
+                                      context,
+                                      productName: issue['ProductName']?.toString(),
+                                      productTitle: issue['ProductTitle']?.toString(),
+                                      designName: issue['DesignName']?.toString(),
+                                      productId: int.tryParse('${issue['ProductId'] ?? ''}'),
+                                      itemCode: issue['ItemCode']?.toString(),
+                                    );
+                                    return name.isNotEmpty ? name : '-';
+                                  }(),
+                                  colProduct,
+                                  alignLeft: true,
+                                ),
                                 Expanded(
                                   child: SingleChildScrollView(
                                     scrollDirection: Axis.horizontal,
@@ -122,7 +137,15 @@ class SampleInTable extends StatelessWidget {
                                       width: scrollWidth,
                                       child: Row(
                                         children: [
-                                          _cell(itemCode, colItemcode),
+                                          _cell(
+                                            ClientItemDisplay.valueFor(
+                                              context,
+                                              itemCode: itemCode,
+                                              productTitle: issue['ProductTitle']?.toString(),
+                                              productName: issue['ProductName']?.toString(),
+                                            ),
+                                            colItemcode,
+                                          ),
                                           _cell(SampleOutModel.issueTotalWt(issue), colTWt),
                                           _cell(issue['GrossWt']?.toString() ?? '', colGwt),
                                           _cell(issue['StoneWeight']?.toString() ?? '', colSwt),

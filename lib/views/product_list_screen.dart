@@ -9,6 +9,7 @@ import '../models/bulk_item.dart';
 import '../viewmodels/product_view_model.dart';
 import '../theme/list_text_styles.dart';
 import '../utils/app_dropdown.dart';
+import '../utils/client_item_display.dart';
 import '../utils/product_image.dart';
 import '../utils/user_facing_error.dart';
 
@@ -158,7 +159,15 @@ class _ProductListScreenState extends State<ProductListScreen> {
             style: GoogleFonts.poppins(fontWeight: FontWeight.bold),
           ),
           content: Text(
-            s.confirmDeleteProduct(item.productName ?? '', item.itemCode ?? ''),
+            s.confirmDeleteProduct(
+              ClientItemDisplay.productNameForBulk(context, item),
+              ClientItemDisplay.valueFor(
+                context,
+                itemCode: item.itemCode,
+                productTitle: item.productTitle,
+                productName: item.productName,
+              ),
+            ),
             style: GoogleFonts.poppins(fontSize: 14),
           ),
           actions: [
@@ -320,6 +329,8 @@ class _ProductListScreenState extends State<ProductListScreen> {
 
   Future<void> _exportToPdf(ProductViewModel viewModel) async {
     final s = context.sRead;
+    final codeHeader = ClientItemDisplay.header(context, s.itemCode);
+    final useProductTitle = ClientItemDisplay.usesProductTitleFor(context);
     setState(() {
       _isExportingPdf = true;
     });
@@ -340,7 +351,7 @@ class _ProductListScreenState extends State<ProductListScreen> {
       final pageFormat = PdfPageFormat.a4.landscape;
 
       final headers = [
-        s.headerSr, s.fieldProduct, s.itemCode, s.colRfid, s.colGrossWt, s.colStoneWt,
+        s.headerSr, s.fieldProduct, codeHeader, s.colRfid, s.colGrossWt, s.colStoneWt,
         s.colDiamondWt, s.colNetWt, s.mrp, s.fieldCategory, s.fieldDesign, s.fieldPurity, s.colSku, s.colEpc, s.colVendor
       ];
 
@@ -348,8 +359,20 @@ class _ProductListScreenState extends State<ProductListScreen> {
         final item = list[index];
         return [
           '${index + 1}',
-          item.productName,
-          item.itemCode,
+          ClientItemDisplay.productNameValue(
+            useProductTitle: useProductTitle,
+            productName: item.productName,
+            productTitle: item.productTitle,
+            designName: item.design,
+            productId: item.productId,
+            itemCode: item.itemCode,
+          ),
+          ClientItemDisplay.value(
+            useProductTitle: useProductTitle,
+            itemCode: item.itemCode,
+            productTitle: item.productTitle,
+            productName: item.productName,
+          ),
           item.rfid,
           item.grossWeight,
           item.stoneWeight,
@@ -706,7 +729,15 @@ class _ProductListScreenState extends State<ProductListScreen> {
                     const SizedBox(width: 4),
                     Expanded(
                       child: Text(
-                        'Code: ${item.itemCode.isNotEmpty ? item.itemCode : "-"}',
+                        '${ClientItemDisplay.header(context, 'Code')}: ${() {
+                          final shown = ClientItemDisplay.valueFor(
+                            context,
+                            itemCode: item.itemCode,
+                            productTitle: item.productTitle,
+                            productName: item.productName,
+                          );
+                          return shown.isNotEmpty ? shown : '-';
+                        }()}',
                         style: GoogleFonts.poppins(
                           fontSize: 9,
                           color: Colors.black87,
@@ -851,8 +882,16 @@ class _ProductListScreenState extends State<ProductListScreen> {
                   ),
                 ),
                 const SizedBox(height: 16),
-                _buildInfoRow(s.productName, item.productName),
-                _buildInfoRow(s.itemCode, item.itemCode),
+                _buildInfoRow(s.productName, ClientItemDisplay.productNameForBulk(context, item)),
+                _buildInfoRow(
+                  ClientItemDisplay.header(context, s.itemCode),
+                  ClientItemDisplay.valueFor(
+                    context,
+                    itemCode: item.itemCode,
+                    productTitle: item.productTitle,
+                    productName: item.productName,
+                  ),
+                ),
                 _buildInfoRow(s.fieldRfidCode, item.rfid),
                 _buildInfoRow(
                   s.colEpc,
@@ -1021,7 +1060,7 @@ class _ProductListScreenState extends State<ProductListScreen> {
                     child: Row(
                       children: [
                         _buildHeaderCell(s.fieldProduct, colProduct),
-                        _buildHeaderCell(s.itemCode, colCode),
+                        _buildHeaderCell(ClientItemDisplay.header(context, s.itemCode), colCode),
                         _buildHeaderCell(s.lblRfid, colRfid),
                         _buildHeaderCell(s.colGrossWt, colGwt),
                         _buildHeaderCell(s.colStoneWt, colSwt),
@@ -1071,8 +1110,16 @@ class _ProductListScreenState extends State<ProductListScreen> {
                                 ),
                                 child: Row(
                                   children: [
-                                    _buildDataCell(item.productName, colProduct),
-                                    _buildDataCell(item.itemCode, colCode),
+                                    _buildDataCell(ClientItemDisplay.productNameForBulk(context, item), colProduct),
+                                    _buildDataCell(
+                                      ClientItemDisplay.valueFor(
+                                        context,
+                                        itemCode: item.itemCode,
+                                        productTitle: item.productTitle,
+                                        productName: item.productName,
+                                      ),
+                                      colCode,
+                                    ),
                                     _buildDataCell(item.rfid, colRfid),
                                     _buildDataCell(item.grossWeight, colGwt),
                                     _buildDataCell(item.stoneWeight, colSwt),

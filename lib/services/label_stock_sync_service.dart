@@ -117,6 +117,7 @@ class LabelStockSyncService {
       });
 
       final dbPath = p.join(await getDatabasesPath(), 'sparkle_rfid.db');
+      await dbService.acquireStockSync();
       try {
         await dbService.resetConnection();
       } catch (_) {}
@@ -142,13 +143,16 @@ class LabelStockSyncService {
         },
       );
       await dbService.resetConnection();
+      dbService.endStockSync();
       _notifyStockChanged();
     } catch (e, st) {
       debugPrint('LabelStock sync failed: $e\n$st');
       try {
         await dbService.resetConnection();
       } catch (_) {}
+      dbService.endStockSync();
     } finally {
+      dbService.endStockSync();
       _syncing = false;
     }
   }

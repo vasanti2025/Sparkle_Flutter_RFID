@@ -2,6 +2,8 @@ class BulkItem {
   final int? id;
   final int bulkItemId;
   final String productName;
+  /// Labelled-stock ProductTitle. LS000729 shows this where other clients show Item Code.
+  final String productTitle;
   final String itemCode;
   final String rfid;
   final String grossWeight;
@@ -55,6 +57,9 @@ class BulkItem {
   final double totalWt;
   final String categoryWt;
 
+  /// Stored ProductTitle only. Product Name stays on [productName].
+  String get displayProductTitle => productTitle.trim();
+
   /// Existing labelled Total Wt for Add-screen fields after RFID/barcode add.
   /// Uses stored [totalWt] when present; otherwise the item's [grossWeight].
   String get labelledTotalWt {
@@ -74,6 +79,7 @@ class BulkItem {
     this.id,
     required this.bulkItemId,
     required this.productName,
+    this.productTitle = '',
     required this.itemCode,
     required this.rfid,
     required this.grossWeight,
@@ -208,6 +214,7 @@ class BulkItem {
       if (id != null) 'id': id,
       'bulkItemId': bulkItemId,
       'productName': productName,
+      'productTitle': productTitle,
       'itemCode': itemCode,
       'rfid': rfid,
       'grossWeight': grossWeight,
@@ -299,6 +306,7 @@ class BulkItem {
       id: map['id'] == null ? null : _mapInt(map['id']),
       bulkItemId: _mapInt(map['bulkItemId']),
       productName: _mapStr(map['productName']),
+      productTitle: _mapStr(map['productTitle']),
       itemCode: _mapStr(map['itemCode']),
       rfid: _mapStr(map['rfid']),
       grossWeight: _mapStr(map['grossWeight']),
@@ -419,6 +427,7 @@ class BulkItem {
     return BulkItem(
       bulkItemId: int.tryParse(json['Id']?.toString() ?? json['id']?.toString() ?? '') ?? 0,
       productName: apiString(json, ['ProductName', 'productName']),
+      productTitle: apiString(json, ['ProductTitle', 'productTitle']),
       itemCode: itemCode,
       rfid: rfidCode,
       grossWeight: apiString(json, ['GrossWt', 'grossWt', 'GrossWeight', 'grossWeight']),
@@ -521,6 +530,7 @@ class BulkItem {
     return BulkItem(
       bulkItemId: int.tryParse(first(const ['Id', 'id'])) ?? 0,
       productName: first(const ['ProductName', 'productName']),
+      productTitle: first(const ['ProductTitle', 'productTitle']),
       itemCode: itemCode,
       rfid: rfidCode,
       grossWeight: first(const ['GrossWt', 'GrossWeight', 'grossWt', 'grossWeight']),
@@ -611,6 +621,7 @@ class BulkItem {
     return BulkItem(
       bulkItemId: 0,
       productName: productName,
+      productTitle: '',
       itemCode: itemCode,
       rfid: rfid,
       grossWeight: grossWeight,

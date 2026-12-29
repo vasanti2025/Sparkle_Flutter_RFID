@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS bulk_items (
   id INTEGER PRIMARY KEY,
   bulkItemId INTEGER,
   productName TEXT,
+  productTitle TEXT,
   itemCode TEXT,
   rfid TEXT,
   grossWeight TEXT,
@@ -117,8 +118,16 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
         params['allowSingleAndWebReusable'] as bool? ?? true;
     final usedEpcSet = HashSet<String>();
 
-    if (rootToken != null) {
-      BackgroundIsolateBinaryMessenger.ensureInitialized(rootToken);
+    try {
+      if (rootToken != null) {
+        BackgroundIsolateBinaryMessenger.ensureInitialized(rootToken);
+      }
+    } catch (e) {
+      sendPort.send({
+        'status': 'error',
+        'message': 'Failed to start sync: $e',
+      });
+      return;
     }
 
     Database? db;
@@ -141,10 +150,12 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
     }
 
     try {
-      sendPort.send({'status': 'init', 'message': 'Initializing database...'});
-      db = await _openSyncDatabase(dbPath);
-
+      sendPort.send({'status': 'init', 'message': 'Syncing...'});
+      db = await _openSyncDatabase(dbPath, wal: true);
+      await _prepareDatabaseForSync(db);
+      db = await _ensureSyncDatabaseOpen(db, dbPath);
       await _configureBulkInsertPragmas(db);
+      db = await _ensureSyncDatabaseOpen(db, dbPath);
 
       HttpClientResponse? stockResponse;
       Map<String, String> rfidByBarcode = {};
@@ -165,7 +176,7 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
             token: token,
           );
 
-          sendPort.send({'status': 'rfid', 'message': 'Syncing RFID tags...'});
+          sendPort.send({'status': 'rfid', 'message': 'Syncing...'});
           rfidByBarcode = await _syncRfidTagsFromServer(
             httpClient: httpClient,
             baseUrl: baseUrl,
@@ -176,7 +187,7 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
 
           sendPort.send({
             'status': 'downloading',
-            'message': 'Connecting to stock API...',
+            'message': 'Syncing...',
           });
 
           stockResponse = await stockResponseFuture;
@@ -202,8 +213,7 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
         throw lastConnectError ?? Exception('Stock API connection failed');
       }
 
-      sendPort.send({'status': 'rfid', 'message': 'Loading RFID lookup...'});
-      sendPort.send({'status': 'init', 'message': 'Preparing database...'});
+      sendPort.send({'status': 'rfid', 'message': 'Syncing...'});
       // Keep the current stock until the new download is fully saved.
       await _backupBulkItemsTable(db);
 
@@ -285,13 +295,19 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
         await inflightInsert;
       }
 
-      sendPort.send({
-        'status': 'init',
-        'message': 'Building indexes...',
-      });
-      // journal_mode change closes the Android connection. Reopen first so
-      // indexes and the normal pragmas run on a live database.
-      db = await _reopenAfterBulkInsert(db, dbPath);
+      sendProgress(
+        status: 'syncing',
+        processed: processedCount,
+        synced: syncedCount,
+        total: totalCount == 0 ? processedCount : totalCount,
+        message: totalCount > 0
+            ? 'Processing $syncedCount of $totalCount'
+            : 'Processing $syncedCount items...',
+      );
+      // Keep journal OFF, exclusive lock, and a large memory cache while
+      // 5 lakh lookup indexes are built. Switching to WAL first rewrites the file
+      // and makes every CREATE INDEX spill to disk.
+      db = await _prepareDatabaseForIndexBuild(db, dbPath);
       // Drop the backup first. Its indexes still own names like
       // idx_bulk_items_epc, so creating indexes before the drop is a no-op
       // and the live table is left unindexed (full scans freeze the app).
@@ -299,6 +315,7 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
       await _createBulkSecondaryIndexes(db);
       await db.execute(_createRfidTagsSql);
       await _createRfidIndexes(db);
+      db = await _finalizeSyncDatabase(db, dbPath);
 
       sendPort.send({
         'status': 'completed',
@@ -310,7 +327,7 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
     } catch (e) {
       if (db != null) {
         try {
-          db = await _reopenAfterBulkInsert(db, dbPath);
+          db = await _prepareDatabaseForIndexBuild(db, dbPath);
           await _restoreBulkItemsBackup(db);
           await db.execute(_createBulkItemsSql);
           try {
@@ -318,11 +335,12 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
           } catch (_) {}
           await db.execute(_createRfidTagsSql);
           await _createRfidIndexes(db);
+          db = await _finalizeSyncDatabase(db, dbPath);
         } catch (_) {}
       }
       sendPort.send({
         'status': 'error',
-        'message': TlsError.friendly(e),
+        'message': _friendlySyncError(e),
       });
     } finally {
       httpClient?.close(force: true);
@@ -332,6 +350,47 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
         } catch (_) {}
       }
     }
+  }
+
+  static String _friendlySyncError(Object error) {
+    final text = error.toString().toLowerCase();
+    if (text.contains('database') ||
+        text.contains('sqlite') ||
+        text.contains('locked') ||
+        text.contains('already-closed') ||
+        text.contains('disk i/o')) {
+      return 'Sync could not save stock. Please tap Sync Data again.';
+    }
+    return TlsError.friendly(error);
+  }
+
+  /// Clear a leftover exclusive lock / unfinished backup before a new 5 lakh sync.
+  static Future<void> _prepareDatabaseForSync(Database db) async {
+    try {
+      await db.rawQuery('PRAGMA locking_mode=NORMAL');
+    } catch (_) {}
+    try {
+      await db.rawQuery('PRAGMA journal_mode=WAL');
+    } catch (_) {}
+    await _restoreInterruptedBackup(db);
+  }
+
+  static Future<void> _restoreInterruptedBackup(Database db) async {
+    try {
+      final bak = await db.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='bulk_items_sync_bak'",
+      );
+      if (bak.isEmpty) return;
+      final saved = await db.rawQuery(
+        'SELECT 1 FROM bulk_items_sync_bak LIMIT 1',
+      );
+      if (saved.isNotEmpty) {
+        await db.execute('DROP TABLE IF EXISTS bulk_items');
+        await db.execute('ALTER TABLE bulk_items_sync_bak RENAME TO bulk_items');
+      } else {
+        await db.execute('DROP TABLE IF EXISTS bulk_items_sync_bak');
+      }
+    } catch (_) {}
   }
 
   static Future<void> _configureBulkInsertPragmas(Database db) async {
@@ -348,6 +407,41 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
     } catch (_) {}
   }
 
+  /// Journal-mode changes can close the Android handle. Reopen in bulk mode
+  /// so 5 lakh insert/index work does not fall back to slow WAL writes.
+  static Future<Database> _ensureSyncDatabaseOpen(Database db, String dbPath) async {
+    try {
+      if (db.isOpen) {
+        await db.rawQuery('SELECT 1');
+        return db;
+      }
+    } catch (_) {}
+    try {
+      if (db.isOpen) await db.close();
+    } catch (_) {}
+    var reopened = await _openSyncDatabase(dbPath);
+    try {
+      await _configureBulkInsertPragmas(reopened);
+    } catch (_) {}
+    try {
+      if (reopened.isOpen) {
+        await reopened.rawQuery('SELECT 1');
+        return reopened;
+      }
+    } catch (_) {}
+    try {
+      if (reopened.isOpen) await reopened.close();
+    } catch (_) {}
+    reopened = await _openSyncDatabase(dbPath);
+    try {
+      await reopened.rawQuery('PRAGMA locking_mode = EXCLUSIVE');
+      await reopened.rawQuery('PRAGMA synchronous = OFF');
+      await reopened.rawQuery('PRAGMA temp_store = MEMORY');
+      await reopened.rawQuery('PRAGMA cache_size = -65536');
+    } catch (_) {}
+    return reopened;
+  }
+
   /// Exclusive mode plus a journal change makes Android close the native
   /// database. The next statement then throws "attempt to re-open an
   /// already-closed object". Close our handle and open a fresh one in WAL.
@@ -362,21 +456,110 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
     return _openSyncDatabase(dbPath, wal: true);
   }
 
+  static Future<void> _applyBulkIndexPragmas(Database db) async {
+    await db.rawQuery('PRAGMA synchronous = OFF');
+    await db.rawQuery('PRAGMA temp_store = MEMORY');
+    await db.rawQuery('PRAGMA cache_size = -65536');
+    await db.rawQuery('PRAGMA locking_mode = EXCLUSIVE');
+    try {
+      await db.rawQuery('PRAGMA mmap_size = 67108864');
+    } catch (_) {}
+    try {
+      await db.rawQuery('PRAGMA journal_mode = OFF');
+    } catch (_) {}
+  }
+
+  /// Stay in bulk-insert mode so 5 lakh CREATE INDEX sorts stay in RAM.
+  static Future<Database> _prepareDatabaseForIndexBuild(
+    Database db,
+    String dbPath,
+  ) async {
+    var live = db;
+    try {
+      if (live.isOpen) {
+        await live.rawQuery('SELECT 1');
+      } else {
+        live = await _openSyncDatabase(dbPath);
+      }
+    } catch (_) {
+      try {
+        if (live.isOpen) await live.close();
+      } catch (_) {}
+      live = await _openSyncDatabase(dbPath);
+    }
+    try {
+      await _applyBulkIndexPragmas(live);
+    } catch (_) {}
+    try {
+      if (live.isOpen) {
+        await live.rawQuery('SELECT 1');
+        return live;
+      }
+    } catch (_) {}
+    try {
+      if (live.isOpen) await live.close();
+    } catch (_) {}
+    live = await _openSyncDatabase(dbPath);
+    try {
+      await _applyBulkIndexPragmas(live);
+    } catch (_) {}
+    try {
+      if (live.isOpen) await live.rawQuery('SELECT 1');
+      return live;
+    } catch (_) {}
+    live = await _openSyncDatabase(dbPath);
+    try {
+      await live.rawQuery('PRAGMA synchronous = OFF');
+      await live.rawQuery('PRAGMA temp_store = MEMORY');
+      await live.rawQuery('PRAGMA cache_size = -65536');
+      await live.rawQuery('PRAGMA locking_mode = EXCLUSIVE');
+    } catch (_) {}
+    return live;
+  }
+
+  /// Hand SQLite back in WAL so Inventory / scan can open it immediately.
+  static Future<Database> _finalizeSyncDatabase(Database db, String dbPath) async {
+    var live = db;
+    try {
+      if (!live.isOpen) {
+        live = await _openSyncDatabase(dbPath, wal: true);
+      }
+    } catch (_) {
+      live = await _openSyncDatabase(dbPath, wal: true);
+    }
+    try {
+      if (live.isOpen) await live.rawQuery('PRAGMA locking_mode = NORMAL');
+    } catch (_) {}
+    try {
+      if (live.isOpen) await live.rawQuery('PRAGMA journal_mode = WAL');
+    } catch (_) {}
+    try {
+      if (live.isOpen) await live.rawQuery('PRAGMA synchronous = NORMAL');
+    } catch (_) {}
+    try {
+      if (live.isOpen) {
+        await live.rawQuery('SELECT 1');
+        return live;
+      }
+    } catch (_) {}
+    return _reopenAfterBulkInsert(live, dbPath);
+  }
+
   static Future<Database> _openSyncDatabase(String dbPath, {bool wal = false}) async {
     Object? lastError;
-    for (var attempt = 0; attempt < 4; attempt++) {
+    for (var attempt = 0; attempt < 6; attempt++) {
       try {
         final opened = await openDatabase(
           dbPath,
           singleInstance: false,
           onConfigure: (database) async {
-            await database.rawQuery('PRAGMA busy_timeout=30000;');
+            await database.rawQuery('PRAGMA busy_timeout=5000;');
             if (wal) {
               await database.rawQuery('PRAGMA journal_mode=WAL;');
               await database.rawQuery('PRAGMA synchronous=NORMAL;');
             }
           },
-        );
+        ).timeout(const Duration(seconds: 8));
         if (opened.isOpen) return opened;
         lastError = StateError('Database closed while opening');
       } catch (error) {
@@ -389,7 +572,7 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
 
   static HttpClient _createSyncHttpClient() {
     final client = HttpClient();
-    client.connectionTimeout = const Duration(seconds: 120);
+    client.connectionTimeout = const Duration(seconds: 25);
     client.idleTimeout = const Duration(minutes: 20);
     client.autoUncompress = true;
     client.maxConnectionsPerHost = 8;
@@ -420,35 +603,13 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
         if (roleId != 1) 'branchIds': branchIds,
       }),
     );
-    return stockRequest.close();
-  }
-
-  static const List<String> _bulkIndexNames = [
-    'idx_bulk_items_epc',
-    'idx_bulk_items_bulkItemId',
-    'idx_bulk_items_counterName',
-    'idx_bulk_items_boxName',
-    'idx_bulk_items_branchName',
-    'idx_bulk_items_category',
-    'idx_bulk_items_productName',
-    'idx_bulk_items_design',
-    'idx_bulk_items_rfid',
-    'idx_bulk_items_itemCode',
-    'idx_bulk_items_tid',
-  ];
-
-  static Future<void> _dropBulkItemIndexes(Database db) async {
-    for (final name in _bulkIndexNames) {
-      try {
-        await db.execute('DROP INDEX IF EXISTS $name');
-      } catch (_) {}
-    }
+    return stockRequest.close().timeout(const Duration(seconds: 90));
   }
 
   static Future<void> _backupBulkItemsTable(Database db) async {
     await db.execute('DROP TABLE IF EXISTS bulk_items_sync_bak');
-    // Free index names before the rename so the new table can be indexed.
-    await _dropBulkItemIndexes(db);
+    // Keep the old indexes on the backup table. Dropping 5 lakh indexes here
+    // stalls the overlay on Syncing. Index names are freed when backup is dropped.
     try {
       await db.execute('ALTER TABLE bulk_items RENAME TO bulk_items_sync_bak');
     } catch (_) {}
@@ -462,14 +623,7 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
   }
 
   static Future<void> _restoreBulkItemsBackup(Database db) async {
-    try {
-      final bak = await db.rawQuery(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='bulk_items_sync_bak'",
-      );
-      if (bak.isEmpty) return;
-      await db.execute('DROP TABLE IF EXISTS bulk_items');
-      await db.execute('ALTER TABLE bulk_items_sync_bak RENAME TO bulk_items');
-    } catch (_) {}
+    await _restoreInterruptedBackup(db);
   }
 
   static Future<void> _resetRfidTagsTable(Database db) async {
@@ -543,7 +697,7 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
   ) async {
     if (items.isEmpty) return;
     const prefix =
-        'INSERT INTO bulk_items (bulkItemId,productName,itemCode,rfid,grossWeight,stoneWeight,diamondWeight,netWeight,category,design,purity,makingPerGram,makingPercent,fixMaking,fixWastage,stoneAmount,diamondAmount,sku,epc,vendor,tid,box,designCode,productCode,imageUrl,totalQty,pcs,matchedPcs,totalGwt,matchGwt,totalStoneWt,matchStoneWt,totalNetWt,matchNetWt,unmatchedQty,matchedQty,unmatchedGrossWt,mrp,counterName,counterId,boxId,boxName,branchId,branchName,packetId,packetName,scannedStatus,categoryId,productId,branchType,designId,isScanned,totalWt,categoryWt,skuId,purityId,status,hallmarkAmount) VALUES ';
+        'INSERT INTO bulk_items (bulkItemId,productName,productTitle,itemCode,rfid,grossWeight,stoneWeight,diamondWeight,netWeight,category,design,purity,makingPerGram,makingPercent,fixMaking,fixWastage,stoneAmount,diamondAmount,sku,epc,vendor,tid,box,designCode,productCode,imageUrl,totalQty,pcs,matchedPcs,totalGwt,matchGwt,totalStoneWt,matchStoneWt,totalNetWt,matchNetWt,unmatchedQty,matchedQty,unmatchedGrossWt,mrp,counterName,counterId,boxId,boxName,branchId,branchName,packetId,packetName,scannedStatus,categoryId,productId,branchType,designId,isScanned,totalWt,categoryWt,skuId,purityId,status,hallmarkAmount) VALUES ';
     await db.transaction((txn) async {
       final buf = StringBuffer();
       var rowsInStmt = 0;
@@ -634,7 +788,7 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
         request.headers.set('Authorization', 'Bearer $token');
       }
       request.write(jsonEncode({'ClientCode': clientCode}));
-      final response = await request.close();
+      final response = await request.close().timeout(const Duration(seconds: 60));
       if (response.statusCode != 200) return map;
 
       var tableReady = false;
@@ -828,6 +982,7 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
     return [
       view.rawInt('Id', 'id'),
       productName,
+      view.str(const ['ProductTitle', 'productTitle']),
       itemCode,
       apiRfid,
       view.str(const ['GrossWt', 'grossWt']),

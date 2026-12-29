@@ -14,6 +14,7 @@ import '../models/wholesale_master.dart';
 import '../services/api_service.dart';
 import '../services/pref_service.dart';
 import '../services/rfid_service.dart';
+import '../utils/client_item_display.dart';
 import '../utils/product_image.dart';
 import '../utils/scan_key.dart';
 import '../utils/user_facing_error.dart';
@@ -1071,7 +1072,7 @@ class _ScanMissingStocksScreenState extends State<ScanMissingStocksScreen> {
         children: [
           _hCell(s.fieldDesign, 28),
           _hCell(s.rfidNo, 18),
-          _hCell(s.itemcode, 17),
+          _hCell(ClientItemDisplay.header(context, s.itemcode), 17),
           _hCell(s.colGrossWt, 17),
           _hCell(s.status, 10, center: true),
         ],
@@ -1178,7 +1179,15 @@ class _ScanMissingStocksScreenState extends State<ScanMissingStocksScreen> {
           Expanded(
             flex: 17,
             child: Text(
-              item.itemCode.isNotEmpty ? item.itemCode : '-',
+              () {
+                final shown = ClientItemDisplay.valueFor(
+                  context,
+                  itemCode: item.itemCode,
+                  productTitle: item.productTitle,
+                  productName: item.productName,
+                );
+                return shown.isNotEmpty ? shown : '-';
+              }(),
               style: AppFonts.poppins(fontSize: 10.5, color: Colors.grey[700]),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,

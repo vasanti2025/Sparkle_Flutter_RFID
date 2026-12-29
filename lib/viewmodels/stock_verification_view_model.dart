@@ -132,6 +132,7 @@ Map<String, dynamic> parseBatchDetailsIsolate(Map<String, dynamic> json) {
       out.add({
         'itemCode': e['ItemCode']?.toString(),
         'productName': e['ProductName']?.toString(),
+        'productTitle': e['ProductTitle']?.toString(),
         'branchName': e['BranchName']?.toString(),
         'categoryName': e['CategoryName']?.toString(),
         'rfidCode': e['RFIDCode']?.toString(),
@@ -163,6 +164,7 @@ List<Map<String, String?>> filterBatchItemsIsolate(Map<String, dynamic> args) {
     return <String, String?>{
       'itemCode': e['itemCode']?.toString(),
       'productName': e['productName']?.toString(),
+      'productTitle': e['productTitle']?.toString(),
       'branchName': e['branchName']?.toString(),
       'categoryName': e['categoryName']?.toString(),
       'rfidCode': e['rfidCode']?.toString(),
@@ -556,6 +558,7 @@ class StockVerificationViewModel extends ChangeNotifier {
       if (report == null) return 'No report to export';
       final file = await ConsolidatedReportExportService.exportToCsv(
         report: report,
+        useProductTitle: _prefService.showsProductTitleInsteadOfItemCode(),
         onProgress: (c) {
           _exportProgress = c;
           onProgress?.call(c);
@@ -586,6 +589,7 @@ class StockVerificationViewModel extends ChangeNotifier {
       final file = await BatchReportExportService.exportToCsv(
         details: _batchDetails!,
         scanBatchId: scanBatchId,
+        useProductTitle: _prefService.showsProductTitleInsteadOfItemCode(),
         onProgress: (c) {
           _exportProgress = c;
           onProgress?.call(c);

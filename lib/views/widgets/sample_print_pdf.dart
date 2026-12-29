@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../l10n/l10n_extension.dart';
+import '../../utils/client_item_display.dart';
 import '../../utils/pdf_open_util.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
@@ -48,10 +49,21 @@ class SamplePrintData {
   });
 }
 
-String sampleItemDetailsFromIssue(Map<String, dynamic> issue) {
+String sampleItemDetailsFromIssue(
+  Map<String, dynamic> issue, {
+  bool useProductTitle = false,
+}) {
+  final productName = ClientItemDisplay.productNameValue(
+    useProductTitle: useProductTitle,
+    productName: issue['ProductName']?.toString(),
+    productTitle: issue['ProductTitle']?.toString(),
+    designName: issue['DesignName']?.toString(),
+    productId: int.tryParse('${issue['ProductId'] ?? ''}'),
+    itemCode: issue['ItemCode']?.toString(),
+  );
   return [
     issue['CategoryName'],
-    issue['ProductName'],
+    productName,
     issue['DesignName'],
     issue['PurityName'],
     issue['SKU'],

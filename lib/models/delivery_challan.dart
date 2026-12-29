@@ -415,6 +415,7 @@ class ChallanDetailsModel {
   final String categoryName;
   final String challanStatus;
   final String productName;
+  final String productTitle;
   final String quantity;
   final String hsnCode;
   final String itemCode;
@@ -524,6 +525,7 @@ class ChallanDetailsModel {
     required this.categoryName,
     required this.challanStatus,
     required this.productName,
+    this.productTitle = '',
     required this.quantity,
     required this.hsnCode,
     required this.itemCode,
@@ -635,6 +637,7 @@ class ChallanDetailsModel {
       categoryName: json['CategoryName']?.toString() ?? '',
       challanStatus: json['ChallanStatus']?.toString() ?? '',
       productName: json['ProductName']?.toString() ?? '',
+      productTitle: json['ProductTitle']?.toString() ?? '',
       quantity: json['Quantity']?.toString() ?? '0',
       hsnCode: json['HSNCode'] as String? ?? '',
       itemCode: json['ItemCode']?.toString() ?? '',
@@ -747,6 +750,7 @@ class ChallanDetailsModel {
       'CategoryName': categoryName,
       'ChallanStatus': challanStatus,
       'ProductName': productName,
+      'ProductTitle': productTitle.isNotEmpty ? productTitle : productName,
       'Quantity': quantity,
       'HSNCode': hsnCode,
       'ItemCode': itemCode,
@@ -858,6 +862,7 @@ class ChallanDetailsModel {
     String? categoryName,
     String? challanStatus,
     String? productName,
+    String? productTitle,
     String? quantity,
     String? hsnCode,
     String? itemCode,
@@ -967,6 +972,7 @@ class ChallanDetailsModel {
       categoryName: categoryName ?? this.categoryName,
       challanStatus: challanStatus ?? this.challanStatus,
       productName: productName ?? this.productName,
+      productTitle: productTitle ?? this.productTitle,
       quantity: quantity ?? this.quantity,
       hsnCode: hsnCode ?? this.hsnCode,
       itemCode: itemCode ?? this.itemCode,

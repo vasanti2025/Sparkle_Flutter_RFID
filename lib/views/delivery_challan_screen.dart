@@ -13,6 +13,7 @@ import 'widgets/scan_bottom_bar.dart';
 import 'widgets/delivery_challan_print_dialog.dart';
 import 'widgets/delivery_challan_fields_dialog.dart';
 import 'widgets/add_customer_dialog.dart';
+import '../utils/client_item_display.dart';
 import '../utils/tag_scan_batcher.dart';
 import '../utils/barcode_scan_mixin.dart';
 import '../utils/stretch_table_widths.dart';
@@ -798,7 +799,7 @@ class _DeliveryChallanScreenState extends State<DeliveryChallanScreen> with Barc
                       child: Row(
                         children: [
                           _tableCell(s.itemName, color: Colors.white, weight: FontWeight.bold, width: colName),
-                          _tableCell(s.itemCode, color: Colors.white, weight: FontWeight.bold, width: colItemcode),
+                          _tableCell(ClientItemDisplay.header(context, s.itemCode), color: Colors.white, weight: FontWeight.bold, width: colItemcode),
                           _tableCell(s.grossWt, color: Colors.white, weight: FontWeight.bold, width: colGwt),
                           _tableCell(s.colNetWt, color: Colors.white, weight: FontWeight.bold, width: colNwt),
                           _tableCell(s.rate, color: Colors.white, weight: FontWeight.bold, width: colRate),
@@ -840,8 +841,28 @@ class _DeliveryChallanScreenState extends State<DeliveryChallanScreen> with Barc
                                     ),
                                     child: Row(
                                       children: [
-                                        _tableCell(item.productName, width: colName, weight: FontWeight.bold, color: Colors.black87),
-                                        _tableCell(item.itemCode, width: colItemcode),
+                                        _tableCell(
+                                          ClientItemDisplay.productNameFor(
+                                            context,
+                                            productName: item.productName,
+                                            productTitle: item.productTitle,
+                                            designName: item.designName,
+                                            productId: item.productId,
+                                            itemCode: item.itemCode,
+                                          ),
+                                          width: colName,
+                                          weight: FontWeight.bold,
+                                          color: Colors.black87,
+                                        ),
+                                        _tableCell(
+                                          ClientItemDisplay.valueFor(
+                                            context,
+                                            itemCode: item.itemCode,
+                                            productTitle: item.productTitle,
+                                            productName: item.productName,
+                                          ),
+                                          width: colItemcode,
+                                        ),
                                         _tableCell(item.grossWt, width: colGwt),
                                         _tableCell(item.netWt, width: colNwt),
                                         _tableCell('₹${vm.lineRate(item).toStringAsFixed(2)}', width: colRate),

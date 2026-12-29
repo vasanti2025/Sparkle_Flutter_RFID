@@ -255,6 +255,7 @@ class ReportItem {
   final double? netWeight;
   final String? categoryName;
   final String? productName;
+  final String? productTitle;
   final String? designName;
 
   ReportItem({
@@ -266,6 +267,7 @@ class ReportItem {
     this.netWeight,
     this.categoryName,
     this.productName,
+    this.productTitle,
     this.designName,
   });
 
@@ -280,6 +282,7 @@ class ReportItem {
       netWeight: d(json['NetWeight']),
       categoryName: json['CategoryName']?.toString(),
       productName: json['ProductName']?.toString(),
+      productTitle: json['ProductTitle']?.toString(),
       designName: json['DesignName']?.toString(),
     );
   }
@@ -478,6 +481,7 @@ class StockVerificationReportResponse {
 class BatchReportItem {
   final String? itemCode;
   final String? productName;
+  final String? productTitle;
   final String? branchName;
   final String? categoryName;
   final String? rfidCode;
@@ -485,6 +489,7 @@ class BatchReportItem {
   BatchReportItem({
     this.itemCode,
     this.productName,
+    this.productTitle,
     this.branchName,
     this.categoryName,
     this.rfidCode,
@@ -494,6 +499,7 @@ class BatchReportItem {
     return BatchReportItem(
       itemCode: json['ItemCode']?.toString(),
       productName: json['ProductName']?.toString(),
+      productTitle: json['ProductTitle']?.toString(),
       branchName: json['BranchName']?.toString(),
       categoryName: json['CategoryName']?.toString(),
       rfidCode: json['RFIDCode']?.toString(),
@@ -504,6 +510,7 @@ class BatchReportItem {
     return BatchReportItem(
       itemCode: json['itemCode'],
       productName: json['productName'],
+      productTitle: json['productTitle'],
       branchName: json['branchName'],
       categoryName: json['categoryName'],
       rfidCode: json['rfidCode'],
@@ -513,6 +520,7 @@ class BatchReportItem {
   Map<String, String?> toCompact() => {
         'itemCode': itemCode,
         'productName': productName,
+        'productTitle': productTitle,
         'branchName': branchName,
         'categoryName': categoryName,
         'rfidCode': rfidCode,

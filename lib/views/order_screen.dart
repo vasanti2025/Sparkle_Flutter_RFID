@@ -19,6 +19,7 @@ import 'widgets/order_details_dialog.dart';
 import 'widgets/order_pdf.dart';
 import 'widgets/add_customer_dialog.dart';
 import 'widgets/order_bulk_details_dialog.dart';
+import '../utils/client_item_display.dart';
 import '../utils/tag_scan_batcher.dart';
 import '../utils/barcode_scan_mixin.dart';
 import '../utils/stretch_table_widths.dart';
@@ -783,7 +784,7 @@ class _OrderScreenState extends State<OrderScreen> with BarcodeScanMixin {
   Widget _buildProductTable(OrderViewModel vm) {
     final items = vm.productList;
     final s = context.s;
-    final headers = [s.headerPName, s.itemcode, s.colSku, s.headerGwt, s.headerNwt, s.headerFwWt, s.colStoneAmt, s.colDiamondAmt, s.mrp, s.itemAmt, s.fieldRfidCode];
+    final headers = [s.headerPName, ClientItemDisplay.header(context, s.itemcode), s.colSku, s.headerGwt, s.headerNwt, s.headerFwWt, s.colStoneAmt, s.colDiamondAmt, s.mrp, s.itemAmt, s.fieldRfidCode];
 
     // Footer totals aligned to the same columns as the rows.
     double sum(String? Function(OrderItem) sel) =>
@@ -870,8 +871,20 @@ class _OrderScreenState extends State<OrderScreen> with BarcodeScanMixin {
                                         alignment: Alignment.centerLeft,
                                         child: Row(
                                           children: [
-                                            cell(item.productName, 0),
-                                            cell(item.itemCode, 1),
+                                            cell(ClientItemDisplay.productNameFor(
+                                              context,
+                                              productName: item.productName,
+                                              productTitle: item.productTitle,
+                                              designName: item.designName,
+                                              productId: item.productId,
+                                              itemCode: item.itemCode,
+                                            ), 0),
+                                            cell(ClientItemDisplay.valueFor(
+                                              context,
+                                              itemCode: item.itemCode,
+                                              productTitle: item.productTitle,
+                                              productName: item.productName,
+                                            ), 1),
                                             cell(item.sku, 2),
                                             cell(item.grWt ?? '', 3),
                                             cell(item.nWt ?? '', 4),

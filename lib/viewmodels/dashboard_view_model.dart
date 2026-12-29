@@ -3,6 +3,7 @@ import '../models/employee.dart';
 import '../services/db_service.dart';
 import '../services/pref_service.dart';
 import '../services/auto_sync_service.dart' deferred as autosync;
+import '../utils/client_item_display.dart';
 
 class DashboardViewModel extends ChangeNotifier {
   final PrefService _prefService;
@@ -35,6 +36,7 @@ class DashboardViewModel extends ChangeNotifier {
       _dbService?.invalidateBulkCache();
       await _dbService?.resetConnection();
     } catch (_) {}
+    ClientItemDisplay.clearProductNameCache();
     await _prefService.logout();
     _employee = null;
     notifyListeners();

@@ -200,6 +200,7 @@ class SampleOutModel {
       categoryName: json['CategoryName']?.toString() ?? '',
       challanStatus: json['SampleStatus']?.toString() ?? 'SampleOut',
       productName: json['ProductName']?.toString() ?? '',
+      productTitle: json['ProductTitle']?.toString() ?? '',
       quantity: (json['Quantity'] ?? 1).toString(),
       hsnCode: '',
       itemCode: json['ItemCode']?.toString() ?? '',

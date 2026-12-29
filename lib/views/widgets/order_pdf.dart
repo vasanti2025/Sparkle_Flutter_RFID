@@ -8,6 +8,7 @@ import 'package:pdf/widgets.dart' as pw;
 
 import '../../models/bulk_item.dart';
 import '../../models/customer.dart';
+import '../../utils/client_item_display.dart';
 import '../../utils/pdf_open_util.dart';
 
 const _tableRowsPerPage = 6;
@@ -227,6 +228,7 @@ Future<bool> openOrdersPdf({
   required String fileName,
 }) async {
   if (!context.mounted || orders.isEmpty) return false;
+  _orderPdfUseProductTitle = ClientItemDisplay.usesProductTitleFor(context);
 
   // Close only this loader. A root pop can remove the order screen instead,
   // which hides the success message and the PDF.
@@ -956,7 +958,19 @@ String _orderBarCode(Map<String, dynamic> item) {
   ]));
 }
 
+bool _orderPdfUseProductTitle = false;
+
 String _orderItemName(Map<String, dynamic> item) {
+  if (_orderPdfUseProductTitle) {
+    return _displayText(ClientItemDisplay.productNameValue(
+      useProductTitle: true,
+      productName: item['ProductName']?.toString(),
+      productTitle: item['ProductTitle']?.toString(),
+      designName: item['DesignName']?.toString(),
+      productId: int.tryParse('${item['ProductId'] ?? ''}'),
+      itemCode: item['ItemCode']?.toString(),
+    ));
+  }
   return _displayText(_firstNonEmpty([
     item['ProductName']?.toString(),
     item['ProductCode']?.toString(),

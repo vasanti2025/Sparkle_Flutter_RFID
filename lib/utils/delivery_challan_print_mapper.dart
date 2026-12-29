@@ -55,12 +55,11 @@ String challanPrintItemName(ChallanDetailsModel detail) {
   return _firstNonBlank([detail.designName, detail.productName]);
 }
 
-/// Sparkle: Pieces, then qty.
+/// Print Pieces, not Qty. Qty is the line count and stays off the receipt/PDF.
 int challanPrintPcs(ChallanDetailsModel detail) {
   final pieces = int.tryParse(detail.pieces.trim());
   if (pieces != null) return pieces;
-  if (detail.qty > 0) return detail.qty;
-  if (detail.pcs > 0) return detail.pcs;
+  if (detail.pcs != 0) return detail.pcs;
   return 0;
 }
 

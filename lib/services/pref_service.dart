@@ -342,6 +342,10 @@ class PrefService {
 
   bool isKamaLoginUser() => _matchesLogin(isKamaClientCode);
 
+  /// LS000729 lists, PDFs, and details show Product Title instead of Item Code.
+  bool showsProductTitleInsteadOfItemCode() =>
+      _matchesLogin((code) => (code ?? '').trim().toUpperCase() == 'LS000729');
+
   bool isUploadedListLoginUser() => _matchesLogin(isUploadedListClientCode);
 
   Future<void> setLoggedIn(bool loggedIn) async => _store.setBool(_keyLoggedIn, loggedIn);

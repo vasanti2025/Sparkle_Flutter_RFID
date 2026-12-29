@@ -7,13 +7,74 @@ import '../models/bulk_item.dart';
 import '../models/epc_dto.dart';
 import '../models/location_item.dart';
 
+/// One Inventory group row from SQLite. Used so 5 lakh stock never loads into RAM.
+class ScanDisplayGroupRow {
+  const ScanDisplayGroupRow({
+    required this.label,
+    required this.totalQty,
+    required this.totalWt,
+  });
+
+  final String label;
+  final int totalQty;
+  final double totalWt;
+}
+
 class DbService {
   static Database? _database;
   static Future<Database>? _opening;
+  static bool _stockSyncActive = false;
+  static Completer<void>? _stockSyncDone;
+  static bool _skipIndexRepairOnce = false;
   List<BulkItem>? _bulkItemsCache;
   Map<String, BulkItem>? _scanKeyIndex;
   Map<String, String>? _tidToRfidCache;
   Map<String, List<String>>? _distinctValuesCache;
+
+  /// Hold UI SQLite opens while the sync isolate owns an exclusive lock.
+  void beginStockSync() {
+    final previous = _stockSyncDone;
+    _stockSyncActive = true;
+    _stockSyncDone = Completer<void>();
+    // Wake anyone waiting on the previous sync so they can wait on this one.
+    if (previous != null && !previous.isCompleted) previous.complete();
+  }
+
+  void endStockSync() {
+    _stockSyncActive = false;
+    final done = _stockSyncDone;
+    _stockSyncDone = null;
+    if (done != null && !done.isCompleted) done.complete();
+  }
+
+  bool get stockSyncActive => _stockSyncActive;
+
+  /// Successful sync already built lookup indexes. Do not rebuild 5 lakh
+  /// indexes on the UI isolate, or the success popup waits and the app freezes.
+  void skipIndexRepairOnNextOpen() {
+    _skipIndexRepairOnce = true;
+  }
+
+  /// Wait until no other stock sync owns SQLite, then take the lock.
+  Future<void> acquireStockSync() async {
+    final deadline = DateTime.now().add(const Duration(seconds: 8));
+    while (_stockSyncActive) {
+      final done = _stockSyncDone;
+      if (done == null) break;
+      final remaining = deadline.difference(DateTime.now());
+      if (remaining <= Duration.zero) {
+        endStockSync();
+        break;
+      }
+      try {
+        await done.future.timeout(remaining);
+      } catch (_) {
+        endStockSync();
+        break;
+      }
+    }
+    beginStockSync();
+  }
 
   void invalidateBulkCache() {
     _bulkItemsCache = null;
@@ -214,6 +275,7 @@ END
     'id',
     'bulkItemId',
     'productName',
+    'productTitle',
     'itemCode',
     'rfid',
     'epc',
@@ -237,18 +299,50 @@ END
   ];
 
   /// Call after background sync isolate closes its DB connection.
+  /// A 5 lakh query or index repair must not hold close() for minutes, or
+  /// Product sync stays on "Initializing sync..." until the app is killed.
   Future<void> resetConnection() async {
+    final pending = _opening;
     final existing = _database;
     _database = null;
-    if (existing != null) {
+    if (pending != null) {
       try {
-        if (existing.isOpen) await existing.close();
+        await pending.timeout(const Duration(seconds: 20));
+      } catch (_) {}
+    }
+    final toClose = _database ?? existing;
+    _database = null;
+    if (toClose != null) {
+      try {
+        if (toClose.isOpen) {
+          await toClose.close().timeout(const Duration(seconds: 20));
+        }
       } catch (_) {}
     }
     invalidateBulkCache();
   }
 
+  /// After a killed or failed sync, put WAL back and restore leftover stock.
+  Future<void> recoverAfterInterruptedSync() async {
+    try {
+      await resetConnection();
+      final db = await database;
+      try {
+        await db.rawQuery('PRAGMA locking_mode=NORMAL');
+      } catch (_) {}
+      try {
+        await db.rawQuery('PRAGMA journal_mode=WAL');
+      } catch (_) {}
+      await _recoverAndIndexBulkItems(db);
+    } catch (_) {}
+  }
+
   Future<Database> get database async {
+    while (_stockSyncActive) {
+      final done = _stockSyncDone;
+      if (done == null) break;
+      await done.future;
+    }
     while (true) {
       final existing = _database;
       if (existing != null && existing.isOpen) return existing;
@@ -276,10 +370,25 @@ END
           lastError = StateError('Database closed while opening');
           continue;
         }
+        if (_stockSyncActive) {
+          try {
+            await opened.close();
+          } catch (_) {}
+          lastError = StateError('Stock sync owns the database');
+          continue;
+        }
         _database = opened;
         // Finish index repair before scan/save queries. A previous sync could
         // leave 1 lakh rows unindexed, and those full-table scans freeze the app.
         await _recoverAndIndexBulkItems(opened);
+        if (_stockSyncActive) {
+          _database = null;
+          try {
+            await opened.close();
+          } catch (_) {}
+          lastError = StateError('Stock sync owns the database');
+          continue;
+        }
         return opened;
       } catch (error) {
         lastError = error;
@@ -299,15 +408,12 @@ END
         "SELECT name FROM sqlite_master WHERE type='table' AND name='bulk_items_sync_bak'",
       );
       if (bak.isNotEmpty) {
-        final live = Sqflite.firstIntValue(
-              await db.rawQuery('SELECT COUNT(*) FROM bulk_items'),
-            ) ??
-            0;
-        final saved = Sqflite.firstIntValue(
-              await db.rawQuery('SELECT COUNT(*) FROM bulk_items_sync_bak'),
-            ) ??
-            0;
-        if (live == 0 && saved > 0) {
+        final saved = await db.rawQuery(
+          'SELECT 1 FROM bulk_items_sync_bak LIMIT 1',
+        );
+        // Backup is dropped only after a successful sync. If it is still here,
+        // the last sync did not finish — keep the previous 5 lakh rows.
+        if (saved.isNotEmpty) {
           await db.execute('DROP TABLE IF EXISTS bulk_items');
           await db.execute('ALTER TABLE bulk_items_sync_bak RENAME TO bulk_items');
         } else {
@@ -337,6 +443,10 @@ END
         'idx_bulk_items_branchName':
             'CREATE INDEX IF NOT EXISTS idx_bulk_items_branchName ON bulk_items(branchName)',
       };
+      if (_skipIndexRepairOnce) {
+        _skipIndexRepairOnce = false;
+        return;
+      }
       final existing = await db.rawQuery(
         "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='bulk_items'",
       );
@@ -354,7 +464,7 @@ END
 
     return await openDatabase(
       path,
-      version: 11,
+      version: 12,
       onConfigure: (db) async {
         await db.rawQuery('PRAGMA busy_timeout=30000');
         await db.rawQuery('PRAGMA cache_size=-2048');
@@ -375,6 +485,7 @@ END
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             bulkItemId INTEGER,
             productName TEXT,
+            productTitle TEXT,
             itemCode TEXT,
             rfid TEXT,
             grossWeight TEXT,
@@ -552,6 +663,13 @@ END
             'ALTER TABLE bulk_items ADD COLUMN hallmarkAmount TEXT',
           );
         }
+        if (oldVersion < 12) {
+          try {
+            await db.execute(
+              'ALTER TABLE bulk_items ADD COLUMN productTitle TEXT',
+            );
+          } catch (_) {}
+        }
       },
     );
   }
@@ -560,6 +678,7 @@ END
     'id',
     'bulkItemId',
     'productName',
+    'productTitle',
     'itemCode',
     'rfid',
     'epc',
@@ -884,6 +1003,7 @@ END
         'id',
         'bulkItemId',
         'productName',
+        'productTitle',
         'itemCode',
         'rfid',
         'epc',
@@ -940,27 +1060,28 @@ END
     return map;
   }
 
-  // Query paginated items with filtering
-  Future<List<BulkItem>> getMinimalItemsPagedFiltered(
-    int limit,
-    int offset, {
+  void _appendProductListFilters({
+    required List<String> whereClauses,
+    required List<dynamic> whereArgs,
     String? searchQuery,
     String? sku,
     String? category,
     String? productName,
     String? design,
     String? purity,
-  }) async {
-    final db = await database;
-    
-    // Construct dynamic where clause
-    List<String> whereClauses = [];
-    List<dynamic> whereArgs = [];
-
+    bool useProductTitle = false,
+  }) {
     if (searchQuery != null && searchQuery.trim().isNotEmpty) {
       final query = '%${searchQuery.trim()}%';
-      whereClauses.add('(itemCode LIKE ? OR productName LIKE ? OR rfid LIKE ? OR epc LIKE ?)');
-      whereArgs.addAll([query, query, query, query]);
+      if (useProductTitle) {
+        whereClauses.add(
+          '(itemCode LIKE ? OR productName LIKE ? OR productTitle LIKE ? OR design LIKE ? OR rfid LIKE ? OR epc LIKE ?)',
+        );
+        whereArgs.addAll([query, query, query, query, query, query]);
+      } else {
+        whereClauses.add('(itemCode LIKE ? OR productName LIKE ? OR rfid LIKE ? OR epc LIKE ?)');
+        whereArgs.addAll([query, query, query, query]);
+      }
     }
 
     if (sku != null && sku.isNotEmpty) {
@@ -972,8 +1093,13 @@ END
       whereArgs.add(category);
     }
     if (productName != null && productName.isNotEmpty) {
-      whereClauses.add('productName = ?');
-      whereArgs.add(productName);
+      if (useProductTitle) {
+        whereClauses.add('(design = ? OR productName = ?)');
+        whereArgs.addAll([productName, productName]);
+      } else {
+        whereClauses.add('productName = ?');
+        whereArgs.add(productName);
+      }
     }
     if (design != null && design.isNotEmpty) {
       whereClauses.add('design = ?');
@@ -983,6 +1109,36 @@ END
       whereClauses.add('purity = ?');
       whereArgs.add(purity);
     }
+  }
+
+  // Query paginated items with filtering
+  Future<List<BulkItem>> getMinimalItemsPagedFiltered(
+    int limit,
+    int offset, {
+    String? searchQuery,
+    String? sku,
+    String? category,
+    String? productName,
+    String? design,
+    String? purity,
+    bool useProductTitle = false,
+  }) async {
+    final db = await database;
+    
+    // Construct dynamic where clause
+    List<String> whereClauses = [];
+    List<dynamic> whereArgs = [];
+    _appendProductListFilters(
+      whereClauses: whereClauses,
+      whereArgs: whereArgs,
+      searchQuery: searchQuery,
+      sku: sku,
+      category: category,
+      productName: productName,
+      design: design,
+      purity: purity,
+      useProductTitle: useProductTitle,
+    );
 
     final whereString = whereClauses.isNotEmpty ? whereClauses.join(' AND ') : null;
 
@@ -1023,38 +1179,23 @@ LIMIT ? OFFSET ?
     String? productName,
     String? design,
     String? purity,
+    bool useProductTitle = false,
   }) async {
     final db = await database;
     
     List<String> whereClauses = [];
     List<dynamic> whereArgs = [];
-
-    if (searchQuery != null && searchQuery.trim().isNotEmpty) {
-      final query = '%${searchQuery.trim()}%';
-      whereClauses.add('(itemCode LIKE ? OR productName LIKE ? OR rfid LIKE ? OR epc LIKE ?)');
-      whereArgs.addAll([query, query, query, query]);
-    }
-
-    if (sku != null && sku.isNotEmpty) {
-      whereClauses.add('sku = ?');
-      whereArgs.add(sku);
-    }
-    if (category != null && category.isNotEmpty) {
-      whereClauses.add('category = ?');
-      whereArgs.add(category);
-    }
-    if (productName != null && productName.isNotEmpty) {
-      whereClauses.add('productName = ?');
-      whereArgs.add(productName);
-    }
-    if (design != null && design.isNotEmpty) {
-      whereClauses.add('design = ?');
-      whereArgs.add(design);
-    }
-    if (purity != null && purity.isNotEmpty) {
-      whereClauses.add('purity = ?');
-      whereArgs.add(purity);
-    }
+    _appendProductListFilters(
+      whereClauses: whereClauses,
+      whereArgs: whereArgs,
+      searchQuery: searchQuery,
+      sku: sku,
+      category: category,
+      productName: productName,
+      design: design,
+      purity: purity,
+      useProductTitle: useProductTitle,
+    );
 
     final whereString = whereClauses.isNotEmpty ? whereClauses.join(' AND ') : null;
 
@@ -1090,38 +1231,23 @@ SELECT COUNT(*) FROM (
     String? productName,
     String? design,
     String? purity,
+    bool useProductTitle = false,
   }) async {
     final db = await database;
     
     List<String> whereClauses = [];
     List<dynamic> whereArgs = [];
-
-    if (searchQuery != null && searchQuery.trim().isNotEmpty) {
-      final query = '%${searchQuery.trim()}%';
-      whereClauses.add('(itemCode LIKE ? OR productName LIKE ? OR rfid LIKE ? OR epc LIKE ?)');
-      whereArgs.addAll([query, query, query, query]);
-    }
-
-    if (sku != null && sku.isNotEmpty) {
-      whereClauses.add('sku = ?');
-      whereArgs.add(sku);
-    }
-    if (category != null && category.isNotEmpty) {
-      whereClauses.add('category = ?');
-      whereArgs.add(category);
-    }
-    if (productName != null && productName.isNotEmpty) {
-      whereClauses.add('productName = ?');
-      whereArgs.add(productName);
-    }
-    if (design != null && design.isNotEmpty) {
-      whereClauses.add('design = ?');
-      whereArgs.add(design);
-    }
-    if (purity != null && purity.isNotEmpty) {
-      whereClauses.add('purity = ?');
-      whereArgs.add(purity);
-    }
+    _appendProductListFilters(
+      whereClauses: whereClauses,
+      whereArgs: whereArgs,
+      searchQuery: searchQuery,
+      sku: sku,
+      category: category,
+      productName: productName,
+      design: design,
+      purity: purity,
+      useProductTitle: useProductTitle,
+    );
 
     final whereString = whereClauses.isNotEmpty ? whereClauses.join(' AND ') : null;
 
@@ -1164,6 +1290,34 @@ ORDER BY b.bulkItemId ASC, b.id ASC
     final values = maps.map((row) => row[column] as String? ?? '').where((val) => val.isNotEmpty).toList();
     _distinctValuesCache![column] = values;
     return values;
+  }
+
+  /// LS000729 Product filter lists the real product name, not the piece title.
+  Future<List<String>> getDistinctProductDisplayNames() async {
+    final db = await database;
+    final maps = await db.rawQuery('''
+SELECT DISTINCT CASE
+  WHEN TRIM(IFNULL(productTitle, '')) != ''
+   AND TRIM(IFNULL(productName, '')) = TRIM(productTitle)
+   AND TRIM(IFNULL(design, '')) != ''
+    THEN design
+  ELSE productName
+END AS name
+FROM bulk_items
+WHERE TRIM(IFNULL(
+  CASE
+    WHEN TRIM(IFNULL(productTitle, '')) != ''
+     AND TRIM(IFNULL(productName, '')) = TRIM(productTitle)
+     AND TRIM(IFNULL(design, '')) != ''
+      THEN design
+    ELSE productName
+  END, '')) != ''
+ORDER BY name COLLATE NOCASE ASC
+''');
+    return maps
+        .map((row) => row['name']?.toString() ?? '')
+        .where((val) => val.isNotEmpty)
+        .toList();
   }
 
   // Get distinct exhibitions (where branchType = 'Exhibition')
@@ -2178,5 +2332,297 @@ ORDER BY b.bulkItemId ASC, b.id ASC
       where: 'local_id = ?',
       whereArgs: [localId],
     );
+  }
+
+  String _sqlTrimOrUnknown(String column) {
+    return "CASE WHEN TRIM(IFNULL($column, '')) = '' THEN 'Unknown' ELSE TRIM($column) END";
+  }
+
+  String _sqlProductDisplayExpr(bool useProductTitleNames) {
+    if (!useProductTitleNames) return _sqlTrimOrUnknown('productName');
+    return '''
+CASE
+  WHEN TRIM(IFNULL(productTitle, '')) != ''
+   AND TRIM(IFNULL(productName, '')) = TRIM(productTitle)
+   AND TRIM(IFNULL(design, '')) != ''
+    THEN TRIM(design)
+  WHEN TRIM(IFNULL(productName, '')) = '' THEN
+    CASE WHEN TRIM(IFNULL(design, '')) = '' THEN 'Unknown' ELSE TRIM(design) END
+  ELSE TRIM(productName)
+END''';
+  }
+
+  String _sqlGroupExpr(String level, bool useProductTitleNames) {
+    if (level == 'Product') return _sqlProductDisplayExpr(useProductTitleNames);
+    if (level == 'Design') return _sqlTrimOrUnknown('design');
+    return _sqlTrimOrUnknown('category');
+  }
+
+  void _addScanDisplayScope({
+    required List<String> clauses,
+    required List<dynamic> args,
+    String? filterType,
+    String? filterValue,
+    List<String> categories = const [],
+    List<String> products = const [],
+    List<String> designs = const [],
+    String searchQuery = '',
+    bool useProductTitleNames = false,
+    bool previouslyScannedOnly = false,
+  }) {
+    if (filterType != null &&
+        filterType.isNotEmpty &&
+        filterValue != null &&
+        filterValue.isNotEmpty) {
+      final filter = _verificationFilter(filterType, filterValue);
+      if (filter.where != null) {
+        clauses.add(filter.where!);
+        if (filter.args != null) args.addAll(filter.args!);
+      }
+    }
+    void addLabels(String expr, List<String> labels) {
+      if (labels.isEmpty) return;
+      final parts = <String>[];
+      for (final label in labels) {
+        parts.add('$expr = ?');
+        args.add(label);
+      }
+      clauses.add('(${parts.join(' OR ')})');
+    }
+
+    addLabels(_sqlTrimOrUnknown('category'), categories);
+    addLabels(_sqlProductDisplayExpr(useProductTitleNames), products);
+    addLabels(_sqlTrimOrUnknown('design'), designs);
+
+    final q = searchQuery.trim();
+    if (q.isNotEmpty) {
+      final like = '%${q.toLowerCase()}%';
+      clauses.add('''(
+        LOWER(IFNULL(productName, '')) LIKE ?
+        OR LOWER(IFNULL(productTitle, '')) LIKE ?
+        OR LOWER(IFNULL(itemCode, '')) LIKE ?
+        OR LOWER(IFNULL(epc, '')) LIKE ?
+        OR LOWER(IFNULL(rfid, '')) LIKE ?
+        OR LOWER(IFNULL(design, '')) LIKE ?
+      )''');
+      args.addAll([like, like, like, like, like, like]);
+    }
+    if (previouslyScannedOnly) {
+      clauses.add('IFNULL(isScanned, 0) = 1');
+    }
+  }
+
+  /// Category / Product / Design totals for Inventory. Never loads item rows.
+  Future<List<ScanDisplayGroupRow>> getScanDisplayGroups({
+    required String level,
+    String? filterType,
+    String? filterValue,
+    List<String> categories = const [],
+    List<String> products = const [],
+    List<String> designs = const [],
+    String searchQuery = '',
+    bool useProductTitleNames = false,
+  }) async {
+    final db = await database;
+    final clauses = <String>[];
+    final args = <dynamic>[];
+    _addScanDisplayScope(
+      clauses: clauses,
+      args: args,
+      filterType: filterType,
+      filterValue: filterValue,
+      categories: categories,
+      products: products,
+      designs: designs,
+      searchQuery: searchQuery,
+      useProductTitleNames: useProductTitleNames,
+    );
+    final expr = _sqlGroupExpr(level, useProductTitleNames);
+    final where = clauses.isEmpty ? '' : 'WHERE ${clauses.join(' AND ')}';
+    final maps = await db.rawQuery(
+      '''
+      SELECT $expr AS label,
+             COUNT(*) AS qty,
+             SUM(CAST(IFNULL(NULLIF(TRIM(grossWeight), ''), '0') AS REAL)) AS wt
+      FROM bulk_items
+      $where
+      GROUP BY label
+      ORDER BY label COLLATE NOCASE ASC
+      ''',
+      args,
+    );
+    return [
+      for (final row in maps)
+        ScanDisplayGroupRow(
+          label: (row['label']?.toString().trim().isNotEmpty ?? false)
+              ? row['label'].toString()
+              : 'Unknown',
+          totalQty: (row['qty'] as num?)?.toInt() ?? 0,
+          totalWt: (row['wt'] as num?)?.toDouble() ?? 0,
+        ),
+    ];
+  }
+
+  Future<int> getScanDisplayScopedCount({
+    String? filterType,
+    String? filterValue,
+    List<String> categories = const [],
+    List<String> products = const [],
+    List<String> designs = const [],
+    String searchQuery = '',
+    bool useProductTitleNames = false,
+    bool previouslyScannedOnly = false,
+  }) async {
+    final db = await database;
+    final clauses = <String>[];
+    final args = <dynamic>[];
+    _addScanDisplayScope(
+      clauses: clauses,
+      args: args,
+      filterType: filterType,
+      filterValue: filterValue,
+      categories: categories,
+      products: products,
+      designs: designs,
+      searchQuery: searchQuery,
+      useProductTitleNames: useProductTitleNames,
+      previouslyScannedOnly: previouslyScannedOnly,
+    );
+    final where = clauses.isEmpty ? '' : 'WHERE ${clauses.join(' AND ')}';
+    final result = await db.rawQuery(
+      'SELECT COUNT(*) FROM bulk_items $where',
+      args,
+    );
+    return Sqflite.firstIntValue(result) ?? 0;
+  }
+
+  Future<double> getScanDisplayScopedWeight({
+    String? filterType,
+    String? filterValue,
+    List<String> categories = const [],
+    List<String> products = const [],
+    List<String> designs = const [],
+    String searchQuery = '',
+    bool useProductTitleNames = false,
+  }) async {
+    final db = await database;
+    final clauses = <String>[];
+    final args = <dynamic>[];
+    _addScanDisplayScope(
+      clauses: clauses,
+      args: args,
+      filterType: filterType,
+      filterValue: filterValue,
+      categories: categories,
+      products: products,
+      designs: designs,
+      searchQuery: searchQuery,
+      useProductTitleNames: useProductTitleNames,
+    );
+    final where = clauses.isEmpty ? '' : 'WHERE ${clauses.join(' AND ')}';
+    final maps = await db.rawQuery(
+      '''
+      SELECT SUM(CAST(IFNULL(NULLIF(TRIM(grossWeight), ''), '0') AS REAL)) AS wt
+      FROM bulk_items
+      $where
+      ''',
+      args,
+    );
+    return (maps.first['wt'] as num?)?.toDouble() ?? 0;
+  }
+
+  /// Keyset page of Inventory rows for the current drill-down / tab.
+  Future<List<BulkItem>> getScanDisplayScopedItemsPaged({
+    required int limit,
+    String? filterType,
+    String? filterValue,
+    List<String> categories = const [],
+    List<String> products = const [],
+    List<String> designs = const [],
+    String searchQuery = '',
+    bool useProductTitleNames = false,
+    bool previouslyScannedOnly = false,
+    int? afterBulkItemId,
+    int? afterId,
+  }) async {
+    final db = await database;
+    final clauses = <String>[];
+    final args = <dynamic>[];
+    _addScanDisplayScope(
+      clauses: clauses,
+      args: args,
+      filterType: filterType,
+      filterValue: filterValue,
+      categories: categories,
+      products: products,
+      designs: designs,
+      searchQuery: searchQuery,
+      useProductTitleNames: useProductTitleNames,
+      previouslyScannedOnly: previouslyScannedOnly,
+    );
+    if (afterId != null) {
+      clauses.add('(bulkItemId > ? OR (bulkItemId = ? AND id > ?))');
+      args.addAll([afterBulkItemId ?? 0, afterBulkItemId ?? 0, afterId]);
+    }
+    final maps = await db.query(
+      'bulk_items',
+      columns: _scanDisplayColumns,
+      where: clauses.isEmpty ? null : clauses.join(' AND '),
+      whereArgs: args.isEmpty ? null : args,
+      orderBy: 'bulkItemId ASC, id ASC',
+      limit: limit,
+    );
+    return _mapsToBulkItems(maps);
+  }
+
+  Future<List<String>> getScanDisplayDistinctLabels({
+    required String level,
+    String? filterType,
+    String? filterValue,
+    List<String> categories = const [],
+    List<String> products = const [],
+    bool useProductTitleNames = false,
+  }) async {
+    final groups = await getScanDisplayGroups(
+      level: level,
+      filterType: filterType,
+      filterValue: filterValue,
+      categories: categories,
+      products: products,
+      useProductTitleNames: useProductTitleNames,
+    );
+    return [for (final group in groups) group.label];
+  }
+
+  /// Full-catalog save: stamp every scoped row unmatched, then mark matches.
+  Future<void> markScanScopeUnmatched({
+    String? filterType,
+    String? filterValue,
+    List<String> categories = const [],
+    List<String> products = const [],
+    List<String> designs = const [],
+    String searchQuery = '',
+    bool useProductTitleNames = false,
+  }) async {
+    final db = await database;
+    final clauses = <String>[];
+    final args = <dynamic>[];
+    _addScanDisplayScope(
+      clauses: clauses,
+      args: args,
+      filterType: filterType,
+      filterValue: filterValue,
+      categories: categories,
+      products: products,
+      designs: designs,
+      searchQuery: searchQuery,
+      useProductTitleNames: useProductTitleNames,
+    );
+    final where = clauses.isEmpty ? '' : 'WHERE ${clauses.join(' AND ')}';
+    await db.rawUpdate(
+      "UPDATE bulk_items SET isScanned = 0, scannedStatus = 'Unmatched' $where",
+      args,
+    );
+    invalidateBulkCache();
   }
 }

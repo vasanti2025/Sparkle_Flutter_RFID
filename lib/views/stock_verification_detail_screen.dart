@@ -7,6 +7,7 @@ import '../l10n/l10n_extension.dart';
 import '../../models/stock_verification_report.dart';
 import '../../services/consolidated_report_export_service.dart';
 import '../../viewmodels/stock_verification_view_model.dart';
+import '../utils/client_item_display.dart';
 import '../utils/user_facing_error.dart';
 
 class StockVerificationDetailScreen extends StatefulWidget {
@@ -175,7 +176,7 @@ class _StockVerificationDetailScreenState extends State<StockVerificationDetailS
                   padding: const EdgeInsets.symmetric(vertical: 10),
                   child: Row(
                     children: [
-                      _hdr(s.item),
+                      _hdr(ClientItemDisplay.header(context, s.item)),
                       _hdr(s.lblRfid),
                       _hdr(s.category),
                       _hdr(s.product),
@@ -196,10 +197,21 @@ class _StockVerificationDetailScreenState extends State<StockVerificationDetailS
                         color: index.isEven ? const Color(0xFFF4F4F4) : Colors.white,
                         child: Row(
                           children: [
-                            _cell(item.itemCode),
+                            _cell(ClientItemDisplay.valueFor(
+                              context,
+                              itemCode: item.itemCode ?? '',
+                              productTitle: item.productTitle,
+                              productName: item.productName,
+                            )),
                             _cell(item.rfidCode),
                             _cell(item.categoryName),
-                            _cell(item.productName),
+                            _cell(ClientItemDisplay.productNameFor(
+                              context,
+                              productName: item.productName,
+                              productTitle: item.productTitle,
+                              designName: item.designName,
+                              itemCode: item.itemCode,
+                            )),
                             _cell(item.grossWeight?.toString()),
                             _cell(item.netWeight?.toString()),
                             _cell(item.status),

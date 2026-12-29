@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../l10n/l10n_extension.dart';
 import '../../models/stock_verification_report.dart';
 import '../../viewmodels/stock_verification_view_model.dart';
+import '../utils/client_item_display.dart';
 import '../utils/user_facing_error.dart';
 
 class StockVerificationBatchDetailsScreen extends StatefulWidget {
@@ -276,7 +277,7 @@ class _StockVerificationBatchDetailsScreenState extends State<StockVerificationB
                     items: matched,
                     itemsLabel: s.itemsLabel,
                     emptyLabel: s.noItemsFound,
-                    headers: [s.itemcode, s.product, s.branch, s.category, s.lblRfid],
+                    headers: [ClientItemDisplay.header(context, s.itemcode), s.product, s.branch, s.category, s.lblRfid],
                   ),
                   const SliverToBoxAdapter(child: SizedBox(height: 12)),
                   ..._sectionSlivers(
@@ -285,7 +286,7 @@ class _StockVerificationBatchDetailsScreenState extends State<StockVerificationB
                     items: unmatched,
                     itemsLabel: s.itemsLabel,
                     emptyLabel: s.noItemsFound,
-                    headers: [s.itemcode, s.product, s.branch, s.category, s.lblRfid],
+                    headers: [ClientItemDisplay.header(context, s.itemcode), s.product, s.branch, s.category, s.lblRfid],
                   ),
                   const SliverToBoxAdapter(child: SizedBox(height: 16)),
                 ],
@@ -372,8 +373,21 @@ class _StockVerificationBatchDetailsScreenState extends State<StockVerificationB
                     padding: const EdgeInsets.symmetric(horizontal: 4),
                     child: Row(
                       children: [
-                        _cell(item.itemCode ?? ''),
-                        _cell(item.productName ?? 'N/A'),
+                        _cell(ClientItemDisplay.valueFor(
+                          context,
+                          itemCode: item.itemCode ?? '',
+                          productTitle: item.productTitle,
+                          productName: item.productName,
+                        )),
+                        _cell(() {
+                          final name = ClientItemDisplay.productNameFor(
+                            context,
+                            productName: item.productName,
+                            productTitle: item.productTitle,
+                            itemCode: item.itemCode,
+                          );
+                          return name.isNotEmpty ? name : 'N/A';
+                        }()),
                         _cell(item.branchName ?? 'N/A'),
                         _cell(item.categoryName ?? 'N/A'),
                         _cell(item.rfidCode ?? '-'),

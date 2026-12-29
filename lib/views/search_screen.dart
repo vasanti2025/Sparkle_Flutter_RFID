@@ -12,6 +12,7 @@ import '../services/pref_service.dart';
 import '../services/rfid_service.dart';
 import '../viewmodels/dashboard_view_model.dart';
 import '../utils/app_dropdown.dart';
+import '../utils/client_item_display.dart';
 import '../utils/scan_key.dart';
 import '../utils/user_facing_error.dart';
 import 'widgets/scan_bottom_bar.dart';
@@ -21,6 +22,7 @@ class SearchItem {
   final String epc;
   final String itemCode;
   final String productName;
+  final String productTitle;
   final String rfid;
   final String tid;
   final String hex;
@@ -45,6 +47,7 @@ class SearchItem {
     required this.epc,
     required this.itemCode,
     required this.productName,
+    this.productTitle = '',
     required this.rfid,
     this.tid = '',
     this.hex = '',
@@ -840,7 +843,8 @@ class _SearchScreenState extends State<SearchScreen> {
     return SearchItem(
       epc: epcValue,
       itemCode: item.itemCode,
-      productName: item.productName,
+      productName: ClientItemDisplay.productNameForBulk(context, item),
+      productTitle: item.productTitle,
       rfid: item.rfid,
       tid: item.tid,
       hex: item.box,
@@ -1330,6 +1334,7 @@ class _SearchScreenState extends State<SearchScreen> {
         final apiService = Provider.of<ApiService>(context, listen: false);
         final dashboardViewModel = Provider.of<DashboardViewModel>(context, listen: false);
         final clientCode = dashboardViewModel.employee?.clientCode ?? '';
+        final useProductTitle = ClientItemDisplay.usesProductTitleFor(context);
         if (clientCode.isNotEmpty) {
           final orders = await apiService.searchOrdersByRfid(clientCode, trimmed);
           for (var order in orders) {
@@ -1353,7 +1358,15 @@ class _SearchScreenState extends State<SearchScreen> {
               final rfid = (item['RFIDCode'] as String? ?? '').trim();
               final tid = (item['TIDNumber'] as String? ?? '').trim();
               final code = (item['ItemCode'] as String? ?? '').trim();
-              final prodName = (item['ProductName'] as String? ?? '').trim();
+              final prodName = ClientItemDisplay.productNameValue(
+                useProductTitle: useProductTitle,
+                productName: (item['ProductName'] as String? ?? '').trim(),
+                productTitle: (item['ProductTitle'] as String? ?? '').trim(),
+                designName: (item['DesignName'] as String? ?? '').trim(),
+                productId: int.tryParse('${item['ProductId'] ?? ''}'),
+                itemCode: code,
+              );
+              final prodTitle = (item['ProductTitle'] as String? ?? '').trim();
               
               final parentRfid = (order['RfidCode'] as String? ?? '').trim();
               final parentTid = (order['TidNumber'] as String? ?? '').trim();
@@ -1369,6 +1382,7 @@ class _SearchScreenState extends State<SearchScreen> {
                 epc: searchKey,
                 itemCode: code,
                 productName: prodName,
+                productTitle: prodTitle,
                 rfid: finalRfid,
                 tid: finalTid,
               ));
@@ -1379,6 +1393,7 @@ class _SearchScreenState extends State<SearchScreen> {
         final apiService = Provider.of<ApiService>(context, listen: false);
         final dashboardViewModel = Provider.of<DashboardViewModel>(context, listen: false);
         final clientCode = dashboardViewModel.employee?.clientCode ?? '';
+        final useProductTitle = ClientItemDisplay.usesProductTitleFor(context);
         if (clientCode.isNotEmpty) {
           final data = await apiService.getBoxDetailsByRfidCode(clientCode, trimmed);
           if (data != null && data['Success'] == true) {
@@ -1392,13 +1407,24 @@ class _SearchScreenState extends State<SearchScreen> {
                 final tid = (p['TidNumber'] as String? ?? '').trim();
                 final hex = (p['HexCode'] as String? ?? '').trim();
                 final code = (p['ItemCode'] as String? ?? '').trim();
-                final prodName = (p['ProductName'] as String? ?? p['ProductTitle'] as String? ?? '').trim();
+                final apiName = (p['ProductName'] as String? ?? '').trim();
+                final prodTitle = (p['ProductTitle'] as String? ?? '').trim();
+                final prodName = ClientItemDisplay.productNameValue(
+                  useProductTitle: useProductTitle,
+                  productName: apiName,
+                  productTitle: prodTitle,
+                  designName: (p['DesignName'] as String? ?? '').trim(),
+                  productId: int.tryParse('${p['ProductId'] ?? ''}'),
+                  itemCode: code,
+                  titleFirstForOtherClients: !useProductTitle && apiName.isEmpty,
+                );
                 
                 final searchKey = tid.isNotEmpty ? tid : (hex.isNotEmpty ? hex : (rfid.isNotEmpty ? rfid : code));
                 results.add(SearchItem(
                   epc: searchKey,
                   itemCode: code,
                   productName: prodName,
+                  productTitle: prodTitle,
                   rfid: rfid,
                   tid: tid,
                   hex: hex,
@@ -1411,13 +1437,24 @@ class _SearchScreenState extends State<SearchScreen> {
               final tid = (p['TidNumber'] as String? ?? '').trim();
               final hex = (p['HexCode'] as String? ?? '').trim();
               final code = (p['ItemCode'] as String? ?? '').trim();
-              final prodName = (p['ProductName'] as String? ?? p['ProductTitle'] as String? ?? '').trim();
+              final apiName = (p['ProductName'] as String? ?? '').trim();
+              final prodTitle = (p['ProductTitle'] as String? ?? '').trim();
+              final prodName = ClientItemDisplay.productNameValue(
+                useProductTitle: useProductTitle,
+                productName: apiName,
+                productTitle: prodTitle,
+                designName: (p['DesignName'] as String? ?? '').trim(),
+                productId: int.tryParse('${p['ProductId'] ?? ''}'),
+                itemCode: code,
+                titleFirstForOtherClients: !useProductTitle && apiName.isEmpty,
+              );
               
               final searchKey = tid.isNotEmpty ? tid : (hex.isNotEmpty ? hex : (rfid.isNotEmpty ? rfid : code));
               results.add(SearchItem(
                 epc: searchKey,
                 itemCode: code,
                 productName: prodName,
+                productTitle: prodTitle,
                 rfid: rfid,
                 tid: tid,
                 hex: hex,
@@ -1837,7 +1874,8 @@ class _SearchScreenState extends State<SearchScreen> {
     final itemCode = field(['ItemCode', 'itemCode']);
     final rfid = field(['RFIDCode', 'RfidCode', 'rfidCode', 'RFID']);
     final tid = field(['TIDNumber', 'TidNumber', 'tid']);
-    final title = field(['ProductTitle', 'productTitle', 'ProductName', 'productName']);
+    final prodName = field(['ProductName', 'productName']);
+    final title = field(['ProductTitle', 'productTitle']);
     final session = field(['SearchSessionId', 'searchSessionId', 'SessionId', 'sessionId']);
     final key = itemCode.isNotEmpty ? itemCode : rfid;
     if (key.isNotEmpty && session.isNotEmpty) {
@@ -1848,7 +1886,16 @@ class _SearchScreenState extends State<SearchScreen> {
     return SearchItem(
       epc: rfid,
       itemCode: itemCode,
-      productName: title,
+      productName: ClientItemDisplay.productNameFor(
+        context,
+        productName: prodName,
+        productTitle: title,
+        designName: field(['DesignName', 'designName']),
+        productId: int.tryParse(field(['ProductId', 'productId'])),
+        itemCode: itemCode,
+        titleFirstForOtherClients: true,
+      ),
+      productTitle: title,
       rfid: rfid,
       tid: tid,
     );
@@ -2124,7 +2171,7 @@ class _SearchScreenState extends State<SearchScreen> {
                       ),
                       _buildHeaderCell(s.headerSno, 1),
                       _buildHeaderCell(s.lblRfid, 2),
-                      _buildHeaderCell(s.itemcode, 2),
+                      _buildHeaderCell(ClientItemDisplay.header(context, s.itemcode), 2),
                       _buildHeaderCell(s.progress, 3),
                       _buildHeaderCell(s.percent, 1),
                     ]
@@ -2138,7 +2185,7 @@ class _SearchScreenState extends State<SearchScreen> {
                   : [
                       _buildHeaderCell(s.headerSno, 1),
                       _buildHeaderCell(s.lblRfid, 2),
-                      _buildHeaderCell(s.itemcode, 2),
+                      _buildHeaderCell(ClientItemDisplay.header(context, s.itemcode), 2),
                       _buildHeaderCell(s.progress, 3),
                       _buildHeaderCell(s.percent, 1),
                     ],
@@ -2355,7 +2402,15 @@ class _SearchScreenState extends State<SearchScreen> {
                 ),
                 _buildDataCell('${index + 1}', 1),
                 _buildDataCell(item.rfid, 2),
-                _buildDataCell(item.itemCode, 2),
+                _buildDataCell(
+                  ClientItemDisplay.valueFor(
+                    context,
+                    itemCode: item.itemCode,
+                    productTitle: item.productTitle,
+                    productName: item.productName,
+                  ),
+                  2,
+                ),
                 _buildProgressCell(
                   item.proximityPercent,
                   3,
@@ -2378,7 +2433,15 @@ class _SearchScreenState extends State<SearchScreen> {
             : [
                 _buildDataCell('${index + 1}', 1),
                 _buildDataCell(item.rfid, 2),
-                _buildDataCell(item.itemCode, 2),
+                _buildDataCell(
+                  ClientItemDisplay.valueFor(
+                    context,
+                    itemCode: item.itemCode,
+                    productTitle: item.productTitle,
+                    productName: item.productName,
+                  ),
+                  2,
+                ),
                 _buildProgressCell(
                   item.proximityPercent,
                   3,
