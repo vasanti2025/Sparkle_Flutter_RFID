@@ -346,6 +346,10 @@ class PrefService {
   bool showsProductTitleInsteadOfItemCode() =>
       _matchesLogin((code) => (code ?? '').trim().toUpperCase() == 'LS000729');
 
+  /// LS000729 add-item fields suggest RFID / product code and can open a phone scanner.
+  bool isLs000729Client() =>
+      _matchesLogin((code) => (code ?? '').trim().toUpperCase() == 'LS000729');
+
   bool isUploadedListLoginUser() => _matchesLogin(isUploadedListClientCode);
 
   Future<void> setLoggedIn(bool loggedIn) async => _store.setBool(_keyLoggedIn, loggedIn);

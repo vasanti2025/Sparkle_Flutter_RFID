@@ -13,8 +13,10 @@ import '../viewmodels/sample_out_view_model.dart';
 import 'widgets/scan_bottom_bar.dart';
 import 'widgets/sample_out_fields_dialog.dart';
 import 'widgets/add_customer_dialog.dart';
+import 'widgets/customer_suggestion_box.dart';
 import 'widgets/challan_details_dialog.dart';
 import '../utils/client_item_display.dart';
+import '../utils/client_item_entry.dart';
 import '../utils/tag_scan_batcher.dart';
 import '../utils/barcode_scan_mixin.dart';
 import '../utils/stretch_table_widths.dart';
@@ -382,17 +384,22 @@ class _SampleOutScreenState extends State<SampleOutScreen> with BarcodeScanMixin
   Widget _buildCustomerInput(SampleOutViewModel vm) {
     final s = context.s;
     final query = _customerSearchCtrl.text.toLowerCase().trim();
-    final visible = vm.customers.where((c) {
-      final fullName = '${c.firstName ?? ''} ${c.lastName ?? ''}'.toLowerCase();
-      return query.isEmpty || fullName.contains(query);
-    }).toList();
+    final visible = filterCustomersByName(vm.customers, query);
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _gradientBorder(
+      child: CustomerSuggestionBox(
+        show: _showSuggestions,
+        customers: visible,
+        detail: CustomerSuggestionDetail.mobileGst,
+        onDismiss: () => setState(() => _showSuggestions = false),
+        onSelected: (c) {
+          vm.setSelectedCustomer(c);
+          _customerSearchCtrl.text = customerDisplayName(c);
+          setState(() => _showSuggestions = false);
+          _focusNode.unfocus();
+        },
+        field: _gradientBorder(
             child: SizedBox(
               height: 35,
               child: Padding(
@@ -412,6 +419,12 @@ class _SampleOutScreenState extends State<SampleOutScreen> with BarcodeScanMixin
                           hintText: s.enterCustomerName,
                           hintStyle: GoogleFonts.poppins(fontSize: 13, color: Colors.grey),
                         ),
+                        onTap: () {
+                          if (vm.customers.isEmpty) {
+                            unawaited(vm.loadMasterData());
+                          }
+                          setState(() => _showSuggestions = true);
+                        },
                         onChanged: (_) => setState(() => _showSuggestions = true),
                       ),
                     ),
@@ -435,36 +448,6 @@ class _SampleOutScreenState extends State<SampleOutScreen> with BarcodeScanMixin
               ),
             ),
           ),
-          if (_showSuggestions && visible.isNotEmpty)
-            Container(
-              margin: const EdgeInsets.only(top: 6),
-              constraints: const BoxConstraints(maxHeight: 260),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(12),
-                boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.08), blurRadius: 15, offset: const Offset(0, 5))],
-              ),
-              child: ListView.builder(
-                shrinkWrap: true,
-                padding: EdgeInsets.zero,
-                itemCount: visible.length,
-                itemBuilder: (context, i) {
-                  final c = visible[i];
-                  final name = '${c.firstName ?? ''} ${c.lastName ?? ''}'.trim();
-                  return ListTile(
-                    title: Text(name.isEmpty ? s.unknown : name, style: GoogleFonts.poppins(fontWeight: FontWeight.w600, fontSize: 13)),
-                    subtitle: Text(s.mobileGstLabel(c.mobile ?? '-', c.gstNo ?? '-'), style: GoogleFonts.poppins(fontSize: 11, color: Colors.grey)),
-                    onTap: () {
-                      _customerSearchCtrl.text = name;
-                      vm.setSelectedCustomer(c);
-                      setState(() => _showSuggestions = false);
-                      _focusNode.unfocus();
-                    },
-                  );
-                },
-              ),
-            ),
-        ],
       ),
     );
   }
@@ -472,6 +455,7 @@ class _SampleOutScreenState extends State<SampleOutScreen> with BarcodeScanMixin
   Widget _buildItemCodeRow(SampleOutViewModel vm) {
     final s = context.s;
     final suggestions = _itemSuggestions;
+    final productTitleClient = ClientItemEntry.isLs000729(context);
 
     Future<void> addByCode(String code) async {
       final error = await vm.addProductByCodeOrRfid(code);
@@ -503,7 +487,7 @@ class _SampleOutScreenState extends State<SampleOutScreen> with BarcodeScanMixin
                               decoration: InputDecoration(
                                 isCollapsed: true,
                                 border: InputBorder.none,
-                                hintText: s.enterRfidItemcode,
+                                hintText: productTitleClient ? s.enterRfidProductTitle : s.enterRfidItemcode,
                                 hintStyle: GoogleFonts.poppins(fontSize: 12, color: Colors.grey),
                               ),
                               onChanged: (v) {
@@ -518,7 +502,11 @@ class _SampleOutScreenState extends State<SampleOutScreen> with BarcodeScanMixin
                                 _suggestTimer = Timer(const Duration(milliseconds: 250), () async {
                                   final results = await context
                                       .read<DbService>()
-                                      .searchBulkItemsByCodePrefix(v, limit: 100);
+                                      .searchBulkItemsByCodePrefix(
+                                        v,
+                                        limit: 100,
+                                        includeProductTitle: productTitleClient,
+                                      );
                                   if (!mounted) return;
                                   setState(() {
                                     _itemSuggestions = results;
@@ -534,6 +522,12 @@ class _SampleOutScreenState extends State<SampleOutScreen> with BarcodeScanMixin
                               if (_itemCodeCtrl.text.isNotEmpty) {
                                 _itemCodeCtrl.clear();
                                 setState(() => _showItemSuggestions = false);
+                              } else if (productTitleClient) {
+                                unawaited(ClientItemEntry.openDeviceOrPhoneScanner(
+                                  context: context,
+                                  barcodeRfid: barcodeRfid,
+                                  onCode: onBarcodeScanned,
+                                ));
                               } else {
                                 unawaited(startBarcodeFromIcon());
                               }
@@ -591,12 +585,29 @@ class _SampleOutScreenState extends State<SampleOutScreen> with BarcodeScanMixin
                 itemCount: suggestions.length,
                 itemBuilder: (context, i) {
                   final b = suggestions[i];
-                  final display = b.itemCode.isNotEmpty ? b.itemCode : (b.rfid.isNotEmpty ? b.rfid : b.itemCode);
+                  final display = ClientItemEntry.suggestionLabel(
+                    b,
+                    productTitleClient: productTitleClient,
+                  );
+                  final addKey = ClientItemEntry.suggestionAddKey(
+                    b,
+                    productTitleClient: productTitleClient,
+                  );
+                  final subtitle = productTitleClient
+                      ? ClientItemEntry.suggestionSubtitle(b)
+                      : '';
                   return InkWell(
-                    onTap: () => addByCode(display),
+                    onTap: () => addByCode(addKey),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                      child: Text(display, style: GoogleFonts.poppins(fontSize: 13, color: Colors.black)),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(display, style: GoogleFonts.poppins(fontSize: 13, color: Colors.black)),
+                          if (subtitle.isNotEmpty)
+                            Text(subtitle, style: GoogleFonts.poppins(fontSize: 11, color: Colors.grey)),
+                        ],
+                      ),
                     ),
                   );
                 },

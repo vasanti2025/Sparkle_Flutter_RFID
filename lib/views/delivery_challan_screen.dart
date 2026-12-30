@@ -13,15 +13,15 @@ import 'widgets/scan_bottom_bar.dart';
 import 'widgets/delivery_challan_print_dialog.dart';
 import 'widgets/delivery_challan_fields_dialog.dart';
 import 'widgets/add_customer_dialog.dart';
+import 'widgets/customer_suggestion_box.dart';
 import '../utils/client_item_display.dart';
+import '../utils/client_item_entry.dart';
 import '../utils/tag_scan_batcher.dart';
 import '../utils/barcode_scan_mixin.dart';
 import '../utils/stretch_table_widths.dart';
 import '../utils/mrp_display.dart';
 import '../utils/tray_scan_auto_stop.dart';
-import '../utils/camera_permission_util.dart';
 import '../utils/user_facing_error.dart';
-import 'mobile_code_scanner_screen.dart';
 import 'widgets/challan_details_dialog.dart';
 
 class DeliveryChallanScreen extends StatefulWidget {
@@ -144,27 +144,11 @@ class _DeliveryChallanScreenState extends State<DeliveryChallanScreen> with Barc
   /// RFID handheld: hardware barcode scanner.
   /// Phone: camera scanner for QR and barcode, then local DB lookup.
   Future<void> _scanRfidField() async {
-    final rfidDevice = await barcodeRfid.hasRfidBarcodeHardware();
-    if (rfidDevice) {
-      await barcodeRfid.startBarcodeScan();
-      return;
-    }
-    if (!mounted) return;
-
-    final allowed = await ensureCameraPermission();
-    if (!mounted) return;
-    if (!allowed) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(context.sRead.cameraPermissionRequired)),
-      );
-      return;
-    }
-
-    final code = await Navigator.of(context).push<String>(
-      MaterialPageRoute(builder: (_) => const MobileCodeScannerScreen()),
+    await ClientItemEntry.openDeviceOrPhoneScanner(
+      context: context,
+      barcodeRfid: barcodeRfid,
+      onCode: onBarcodeScanned,
     );
-    if (!mounted || code == null || code.trim().isEmpty) return;
-    onBarcodeScanned(code);
   }
 
   void _handleItemCodeLookupResult(String? error) {
@@ -428,17 +412,22 @@ class _DeliveryChallanScreenState extends State<DeliveryChallanScreen> with Barc
   Widget _buildCustomerInput(DeliveryChallanViewModel vm) {
     final s = context.s;
     final query = _customerSearchCtrl.text.toLowerCase().trim();
-    final visible = vm.customers.where((c) {
-      final fullName = '${c.firstName ?? ''} ${c.lastName ?? ''}'.toLowerCase();
-      return query.isEmpty || fullName.contains(query);
-    }).toList();
+    final visible = filterCustomersByName(vm.customers, query);
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _gradientBorder(
+      child: CustomerSuggestionBox(
+        show: _showSuggestions,
+        customers: visible,
+        detail: CustomerSuggestionDetail.mobileGst,
+        onDismiss: () => setState(() => _showSuggestions = false),
+        onSelected: (c) {
+          vm.setSelectedCustomer(c);
+          _customerSearchCtrl.text = customerDisplayName(c);
+          setState(() => _showSuggestions = false);
+          _focusNode.unfocus();
+        },
+        field: _gradientBorder(
             child: SizedBox(
               height: 35,
               child: Padding(
@@ -458,6 +447,12 @@ class _DeliveryChallanScreenState extends State<DeliveryChallanScreen> with Barc
                           hintText: s.enterCustomerName,
                           hintStyle: GoogleFonts.poppins(fontSize: 13, color: Colors.grey),
                         ),
+                        onTap: () {
+                          if (vm.customers.isEmpty) {
+                            unawaited(vm.loadMasterData());
+                          }
+                          setState(() => _showSuggestions = true);
+                        },
                         onChanged: (v) => setState(() => _showSuggestions = true),
                       ),
                     ),
@@ -487,48 +482,6 @@ class _DeliveryChallanScreenState extends State<DeliveryChallanScreen> with Barc
               ),
             ),
           ),
-          if (_showSuggestions && visible.isNotEmpty)
-            Container(
-              margin: const EdgeInsets.only(top: 6),
-              constraints: const BoxConstraints(minHeight: 0, maxHeight: 260),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(12),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withOpacity(0.08),
-                    blurRadius: 15,
-                    offset: const Offset(0, 5),
-                  )
-                ],
-              ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: ListView.builder(
-                  shrinkWrap: true,
-                  padding: EdgeInsets.zero,
-                  itemCount: visible.length,
-                  itemBuilder: (context, i) {
-                    final c = visible[i];
-                    final name = '${c.firstName ?? ''} ${c.lastName ?? ''}'.trim();
-                    return ListTile(
-                      hoverColor: Colors.grey[100],
-                      title: Text(name.isEmpty ? s.unknown : name,
-                          style: GoogleFonts.poppins(fontWeight: FontWeight.w600, fontSize: 13)),
-                      subtitle: Text(s.mobileGstLabel(c.mobile ?? '-', c.gstNo ?? '-'),
-                          style: GoogleFonts.poppins(fontSize: 11, color: Colors.grey)),
-                      onTap: () {
-                        _customerSearchCtrl.text = name;
-                        vm.setSelectedCustomer(c);
-                        setState(() => _showSuggestions = false);
-                        _focusNode.unfocus();
-                      },
-                    );
-                  },
-                ),
-              ),
-            ),
-        ],
       ),
     );
   }
@@ -538,6 +491,7 @@ class _DeliveryChallanScreenState extends State<DeliveryChallanScreen> with Barc
   Widget _buildItemCodeRow(DeliveryChallanViewModel vm) {
     final s = context.s;
     final suggestions = _itemSuggestions;
+    final productTitleClient = ClientItemEntry.isLs000729(context);
 
     Future<void> addByCode(String code) async {
       final error = await vm.addProductByCodeOrRfid(code);
@@ -569,7 +523,7 @@ class _DeliveryChallanScreenState extends State<DeliveryChallanScreen> with Barc
                               decoration: InputDecoration(
                                 isCollapsed: true,
                                 border: InputBorder.none,
-                                hintText: s.enterRfidItemcode,
+                                hintText: productTitleClient ? s.enterRfidProductTitle : s.enterRfidItemcode,
                                 hintStyle: GoogleFonts.poppins(fontSize: 12, color: Colors.grey),
                               ),
                               onChanged: (v) {
@@ -584,7 +538,11 @@ class _DeliveryChallanScreenState extends State<DeliveryChallanScreen> with Barc
                                 _suggestTimer = Timer(const Duration(milliseconds: 250), () async {
                                   final results = await context
                                       .read<DbService>()
-                                      .searchBulkItemsByCodePrefix(v, limit: 100);
+                                      .searchBulkItemsByCodePrefix(
+                                        v,
+                                        limit: 100,
+                                        includeProductTitle: productTitleClient,
+                                      );
                                   if (!mounted) return;
                                   setState(() {
                                     _itemSuggestions = results;
@@ -600,8 +558,10 @@ class _DeliveryChallanScreenState extends State<DeliveryChallanScreen> with Barc
                               if (_itemCodeCtrl.text.isNotEmpty) {
                                 _itemCodeCtrl.clear();
                                 setState(() => _showItemSuggestions = false);
-                              } else {
+                              } else if (productTitleClient) {
                                 unawaited(_scanRfidField());
+                              } else {
+                                unawaited(startBarcodeFromIcon());
                               }
                             },
                             child: Padding(
@@ -664,13 +624,31 @@ class _DeliveryChallanScreenState extends State<DeliveryChallanScreen> with Barc
                 itemCount: suggestions.length,
                 itemBuilder: (context, i) {
                   final b = suggestions[i];
-                  final display = b.itemCode.isNotEmpty ? b.itemCode : (b.rfid.isNotEmpty ? b.rfid : b.itemCode);
+                  final display = ClientItemEntry.suggestionLabel(
+                    b,
+                    productTitleClient: productTitleClient,
+                  );
+                  final addKey = ClientItemEntry.suggestionAddKey(
+                    b,
+                    productTitleClient: productTitleClient,
+                  );
+                  final subtitle = productTitleClient
+                      ? ClientItemEntry.suggestionSubtitle(b)
+                      : '';
                   return InkWell(
-                    onTap: () => addByCode(display),
+                    onTap: () => addByCode(addKey),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                      child: Text(display,
-                          style: GoogleFonts.poppins(fontSize: 13, color: Colors.black)),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(display,
+                              style: GoogleFonts.poppins(fontSize: 13, color: Colors.black)),
+                          if (subtitle.isNotEmpty)
+                            Text(subtitle,
+                                style: GoogleFonts.poppins(fontSize: 11, color: Colors.grey)),
+                        ],
+                      ),
                     ),
                   );
                 },

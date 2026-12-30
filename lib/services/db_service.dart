@@ -177,17 +177,45 @@ class DbService {
     }
   }
 
-  Future<List<BulkItem>> searchBulkItemsByCodePrefix(String query, {int limit = 25}) async {
+  Future<List<BulkItem>> searchBulkItemsByCodePrefix(
+    String query, {
+    int limit = 25,
+    bool includeProductTitle = false,
+  }) async {
     final q = query.trim().toUpperCase();
     if (q.isEmpty) return const [];
     final db = await database;
     final maps = await db.query(
       'bulk_items',
-      where: 'UPPER(itemCode) LIKE ? OR UPPER(rfid) LIKE ?',
-      whereArgs: ['$q%', '$q%'],
+      where: includeProductTitle
+          ? 'UPPER(itemCode) LIKE ? OR UPPER(rfid) LIKE ? OR UPPER(IFNULL(productTitle, \'\')) LIKE ?'
+          : 'UPPER(itemCode) LIKE ? OR UPPER(rfid) LIKE ?',
+      whereArgs: includeProductTitle ? ['$q%', '$q%', '%$q%'] : ['$q%', '$q%'],
       limit: limit,
     );
     return maps.map((m) => BulkItem.fromMap(m)).toList();
+  }
+
+  /// LS000729 manual entry: match a typed Product Title after RFID and item code miss.
+  Future<BulkItem?> findBulkItemByProductTitle(String raw) async {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    final upper = trimmed.toUpperCase();
+    final db = await database;
+    final maps = await db.rawQuery(
+      '''
+      SELECT * FROM bulk_items
+      WHERE productTitle = ? OR productTitle = ? OR UPPER(TRIM(IFNULL(productTitle, ''))) = ?
+      LIMIT 1
+      ''',
+      [trimmed, upper, upper],
+    );
+    if (maps.isEmpty) return null;
+    try {
+      return BulkItem.fromMap(maps.first);
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Loads only rows matching issue item codes (Sample In scan scope).
@@ -428,6 +456,10 @@ END
             'CREATE INDEX IF NOT EXISTS idx_bulk_items_itemCode ON bulk_items(itemCode)',
         'idx_bulk_items_rfid':
             'CREATE INDEX IF NOT EXISTS idx_bulk_items_rfid ON bulk_items(rfid)',
+        'idx_bulk_items_productCode':
+            'CREATE INDEX IF NOT EXISTS idx_bulk_items_productCode ON bulk_items(productCode)',
+        'idx_bulk_items_productTitle':
+            'CREATE INDEX IF NOT EXISTS idx_bulk_items_productTitle ON bulk_items(productTitle)',
         'idx_bulk_items_tid':
             'CREATE INDEX IF NOT EXISTS idx_bulk_items_tid ON bulk_items(tid)',
         'idx_bulk_items_category':

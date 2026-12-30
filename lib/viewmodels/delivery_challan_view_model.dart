@@ -125,14 +125,15 @@ class DeliveryChallanViewModel extends ChangeNotifier with LiveScanGate {
     try {
       final code = _prefService.getEmployee()?.clientCode ?? '';
 
-      // Daily rates first so RFID add can fill Rate / Making / Amount immediately.
+      // Customers first so add-screen name suggestions work even if rates fail.
+      final rawCustomers = await _apiService.getAllCustomers(code);
+      _customers = rawCustomers.map((c) => CustomerModel.fromJson(c as Map<String, dynamic>)).toList();
+      notifyListeners();
+
+      // Daily rates so RFID add can fill Rate / Making / Amount immediately.
       _dailyRates = await _apiService.getDailyRates(code);
       _refreshItemRates();
       notifyListeners();
-
-      // 1. Load customers
-      final rawCustomers = await _apiService.getAllCustomers(code);
-      _customers = rawCustomers.map((c) => CustomerModel.fromJson(c as Map<String, dynamic>)).toList();
 
       // 2. Load customer tunch settings
       final rawTunch = await _apiService.getAllCustomerTunch(code);
@@ -740,12 +741,16 @@ class DeliveryChallanViewModel extends ChangeNotifier with LiveScanGate {
     if (query.isEmpty) return 'Please enter item code or RFID';
 
     // 1. Fetch matching item in local SQLite inventory
-    final matchedItem = _dbService.findBulkItemByScanKeySync(codeQuery) ??
+    var foundItem = _dbService.findBulkItemByScanKeySync(codeQuery) ??
         await _dbService.findBulkItemByScanKey(codeQuery);
+    if (foundItem == null && _prefService.isLs000729Client()) {
+      foundItem = await _dbService.findBulkItemByProductTitle(codeQuery);
+    }
 
-    if (matchedItem == null) {
+    if (foundItem == null) {
       return 'No item found with code/RFID: $codeQuery';
     }
+    final matchedItem = foundItem;
 
     if (_isAlreadyAdded(matchedItem, scannedKey: codeQuery)) {
       return 'Item already added';

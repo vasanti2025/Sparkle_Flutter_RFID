@@ -101,6 +101,7 @@ class SampleOutViewModel extends ChangeNotifier with LiveScanGate {
 
       final rawCustomers = await _apiService.getAllCustomers(code);
       _customers = rawCustomers.map((c) => CustomerModel.fromJson(c as Map<String, dynamic>)).toList();
+      notifyListeners();
 
       final rawTunch = await _apiService.getAllCustomerTunch(code);
       _customerTunchList = rawTunch.map((t) => CustomerTunchModel.fromJson(t as Map<String, dynamic>)).toList();
@@ -322,12 +323,16 @@ class SampleOutViewModel extends ChangeNotifier with LiveScanGate {
     final query = codeQuery.trim().toUpperCase();
     if (query.isEmpty) return 'Please enter item code or RFID';
 
-    final matchedItem = _dbService.findBulkItemByScanKeySync(codeQuery) ??
+    var foundItem = _dbService.findBulkItemByScanKeySync(codeQuery) ??
         await _dbService.findBulkItemByScanKey(codeQuery);
+    if (foundItem == null && _prefService.isLs000729Client()) {
+      foundItem = await _dbService.findBulkItemByProductTitle(codeQuery);
+    }
 
-    if (matchedItem == null) {
+    if (foundItem == null) {
       return 'No item found with code/RFID: $codeQuery';
     }
+    final matchedItem = foundItem;
 
     final exists = _productList.any((x) => _isSameSampleOutItem(x, matchedItem));
 

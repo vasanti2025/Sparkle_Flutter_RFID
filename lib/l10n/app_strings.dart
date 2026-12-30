@@ -225,6 +225,8 @@ class AppStrings {
   String get deleteItem => _t('deleteItem');
   String get removeItemFromSampleOut => _t('removeItemFromSampleOut');
   String get enterRfidItemcode => _t('enterRfidItemcode');
+  String get enterRfidProductCode => _t('enterRfidProductCode');
+  String get enterRfidProductTitle => _t('enterRfidProductTitle');
   String get sampleOutFields => _t('sampleOutFields');
   String get sampleOutDetails => _t('sampleOutDetails');
   String get sampleInFields => _t('sampleInFields');
@@ -1129,6 +1131,8 @@ class AppStrings {
       'deleteItem': 'Delete Item',
       'removeItemFromSampleOut': 'Remove this item from sample out?',
       'enterRfidItemcode': 'Enter RFID / Itemcode',
+      'enterRfidProductCode': 'Enter RFID / Product code',
+      'enterRfidProductTitle': 'Enter RFID / Product Title',
       'sampleOutFields': 'Sample Out Fields',
       'sampleOutDetails': 'Sample Out Details',
       'sampleInFields': 'Sample In Fields',
@@ -2043,6 +2047,8 @@ class AppStrings {
       'faceDetectedLabel': 'चेहरा पाया गया',
       'noFaceDetectedLabel': 'कोई चेहरा नहीं पाया गया',
       'faceModelNotLoaded': 'फेस मॉडल लोड नहीं हुआ',
+      'enterRfidProductCode': 'RFID / प्रोडक्ट कोड दर्ज करें',
+      'enterRfidProductTitle': 'RFID / प्रोडक्ट टाइटल दर्ज करें',
       'cameraPermissionRequired': 'कैमरा अनुमति आवश्यक है',
       'scanQrBarcode': 'QR / बारकोड स्कैन करें',
       'pointCameraAtCode': 'कैमरा QR कोड या बारकोड पर रखें',
@@ -2635,6 +2641,8 @@ class AppStrings {
       'faceDetectedLabel': 'تم اكتشاف الوجه',
       'noFaceDetectedLabel': 'لم يتم اكتشاف وجه',
       'faceModelNotLoaded': 'لم يتم تحميل نموذج الوجه',
+      'enterRfidProductCode': 'أدخل RFID / رمز المنتج',
+      'enterRfidProductTitle': 'أدخل RFID / عنوان المنتج',
       'cameraPermissionRequired': 'مطلوب إذن الكاميرا',
       'scanQrBarcode': 'مسح QR / الباركود',
       'pointCameraAtCode': 'وجّه الكاميرا نحو رمز QR أو الباركود',

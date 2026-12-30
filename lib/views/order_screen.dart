@@ -18,8 +18,10 @@ import 'widgets/scan_bottom_bar.dart';
 import 'widgets/order_details_dialog.dart';
 import 'widgets/order_pdf.dart';
 import 'widgets/add_customer_dialog.dart';
+import 'widgets/customer_suggestion_box.dart';
 import 'widgets/order_bulk_details_dialog.dart';
 import '../utils/client_item_display.dart';
+import '../utils/client_item_entry.dart';
 import '../utils/tag_scan_batcher.dart';
 import '../utils/barcode_scan_mixin.dart';
 import '../utils/stretch_table_widths.dart';
@@ -492,17 +494,22 @@ class _OrderScreenState extends State<OrderScreen> with BarcodeScanMixin {
   Widget _buildCustomerInput(OrderViewModel vm) {
     final s = context.s;
     final query = _customerSearchCtrl.text.toLowerCase().trim();
-    final visible = vm.customers.where((c) {
-      final fullName = '${c.firstName ?? ''} ${c.lastName ?? ''}'.toLowerCase();
-      return query.isEmpty || fullName.contains(query);
-    }).toList();
+    final visible = filterCustomersByName(vm.customers, query);
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _gradientBorder(
+      child: CustomerSuggestionBox(
+        show: _showSuggestions,
+        customers: visible,
+        markPending: true,
+        onDismiss: () => setState(() => _showSuggestions = false),
+        onSelected: (c) {
+          vm.setSelectedCustomer(c);
+          _customerSearchCtrl.text = customerDisplayName(c);
+          setState(() => _showSuggestions = false);
+          _focusNode.unfocus();
+        },
+        field: _gradientBorder(
             child: SizedBox(
               height: 35,
               child: Padding(
@@ -522,6 +529,12 @@ class _OrderScreenState extends State<OrderScreen> with BarcodeScanMixin {
                           hintText: s.enterCustomerName,
                           hintStyle: GoogleFonts.poppins(fontSize: 13, color: Colors.grey),
                         ),
+                        onTap: () {
+                          if (vm.customers.isEmpty) {
+                            unawaited(vm.loadMasterData());
+                          }
+                          setState(() => _showSuggestions = true);
+                        },
                         onChanged: (v) => setState(() => _showSuggestions = true),
                       ),
                     ),
@@ -551,58 +564,6 @@ class _OrderScreenState extends State<OrderScreen> with BarcodeScanMixin {
               ),
             ),
           ),
-          if (_showSuggestions)
-            Container(
-              margin: const EdgeInsets.only(top: 6),
-              constraints: const BoxConstraints(minHeight: 0, maxHeight: 260),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(12),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withOpacity(0.15),
-                    blurRadius: 6,
-                    offset: const Offset(0, 3),
-                  ),
-                ],
-              ),
-              child: visible.isEmpty
-                  ? Padding(
-                      padding: const EdgeInsets.all(12),
-                      child: Text(s.noItemsFound,
-                          style: GoogleFonts.poppins(color: Colors.grey, fontSize: 13)),
-                    )
-                  : ListView.separated(
-                      shrinkWrap: true,
-                      padding: EdgeInsets.zero,
-                      itemCount: visible.length,
-                      separatorBuilder: (_, _) => const Divider(height: 1, color: Color(0xFFEAEAEA)),
-                      itemBuilder: (context, i) {
-                        final c = visible[i];
-                        final fullName = '${c.firstName ?? ''} ${c.lastName ?? ''}'.trim();
-                        final pending = (c.id ?? 0) < 0;
-                        final label = pending ? '$fullName *' : fullName;
-                        return InkWell(
-                          onTap: () {
-                            vm.setSelectedCustomer(c);
-                            _customerSearchCtrl.text = fullName;
-                            setState(() => _showSuggestions = false);
-                            _focusNode.unfocus();
-                          },
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                            child: Text(
-                              label,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: GoogleFonts.poppins(fontSize: 13, color: Colors.black),
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-            ),
-        ],
       ),
     );
   }
@@ -610,8 +571,8 @@ class _OrderScreenState extends State<OrderScreen> with BarcodeScanMixin {
   // ---- RFID/Itemcode input + Order Details button -------------------------
   Widget _buildItemCodeRow(OrderViewModel vm) {
     final s = context.s;
-    final query = _itemCodeCtrl.text.trim();
     final suggestions = _itemSuggestions;
+    final productTitleClient = ClientItemEntry.isLs000729(context);
 
     Future<void> addByCode(String code) async {
       final error = await vm.addProductByCodeOrRfid(code);
@@ -644,7 +605,7 @@ class _OrderScreenState extends State<OrderScreen> with BarcodeScanMixin {
                               decoration: InputDecoration(
                                 isCollapsed: true,
                                 border: InputBorder.none,
-                                hintText: s.enterRfidItemcode,
+                                hintText: productTitleClient ? s.enterRfidProductTitle : s.enterRfidItemcode,
                                 hintStyle: GoogleFonts.poppins(fontSize: 12, color: Colors.grey),
                               ),
                               onChanged: (v) {
@@ -659,7 +620,11 @@ class _OrderScreenState extends State<OrderScreen> with BarcodeScanMixin {
                                 _suggestTimer = Timer(const Duration(milliseconds: 250), () async {
                                   final results = await context
                                       .read<DbService>()
-                                      .searchBulkItemsByCodePrefix(v, limit: 100);
+                                      .searchBulkItemsByCodePrefix(
+                                        v,
+                                        limit: 100,
+                                        includeProductTitle: productTitleClient,
+                                      );
                                   if (!mounted) return;
                                   setState(() {
                                     _itemSuggestions = results;
@@ -675,6 +640,12 @@ class _OrderScreenState extends State<OrderScreen> with BarcodeScanMixin {
                               if (_itemCodeCtrl.text.isNotEmpty) {
                                 _itemCodeCtrl.clear();
                                 setState(() => _showItemSuggestions = false);
+                              } else if (productTitleClient) {
+                                unawaited(ClientItemEntry.openDeviceOrPhoneScanner(
+                                  context: context,
+                                  barcodeRfid: barcodeRfid,
+                                  onCode: onBarcodeScanned,
+                                ));
                               } else {
                                 unawaited(startBarcodeFromIcon());
                               }
@@ -740,13 +711,31 @@ class _OrderScreenState extends State<OrderScreen> with BarcodeScanMixin {
                 itemCount: suggestions.length,
                 itemBuilder: (context, i) {
                   final b = suggestions[i];
-                  final display = b.itemCode.isNotEmpty ? b.itemCode : (b.rfid.isNotEmpty ? b.rfid : b.itemCode);
+                  final display = ClientItemEntry.suggestionLabel(
+                    b,
+                    productTitleClient: productTitleClient,
+                  );
+                  final addKey = ClientItemEntry.suggestionAddKey(
+                    b,
+                    productTitleClient: productTitleClient,
+                  );
+                  final subtitle = productTitleClient
+                      ? ClientItemEntry.suggestionSubtitle(b)
+                      : '';
                   return InkWell(
-                    onTap: () => addByCode(display),
+                    onTap: () => addByCode(addKey),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                      child: Text(display,
-                          style: GoogleFonts.poppins(fontSize: 13, color: Colors.black)),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(display,
+                              style: GoogleFonts.poppins(fontSize: 13, color: Colors.black)),
+                          if (subtitle.isNotEmpty)
+                            Text(subtitle,
+                                style: GoogleFonts.poppins(fontSize: 11, color: Colors.grey)),
+                        ],
+                      ),
                     ),
                   );
                 },
