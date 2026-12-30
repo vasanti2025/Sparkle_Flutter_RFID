@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
@@ -22,8 +23,9 @@ class SyncIsolate {
   static const int _rfidBatchSize = 2000;
   static const int _maxSkipped = 1000;
   static const int _progressIntervalMs = 1000;
-  static const int _sqlChunkRows = 120;
+  static const int _sqlChunkRows = 240;
   static const int _sqlChunkChars = 350000;
+  static const Duration _streamIdleTimeout = Duration(seconds: 120);
 
   static const String _createBulkItemsSql = '''
 CREATE TABLE IF NOT EXISTS bulk_items (
@@ -132,6 +134,17 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
 
     Database? db;
     HttpClient? httpClient;
+    File? stockFile;
+    Timer? heartbeat;
+    Map<String, Object?> lastBeat = {
+      'status': 'init',
+      'message': 'Syncing...',
+    };
+
+    void emit(Map<String, Object?> message) {
+      lastBeat = message;
+      sendPort.send(message);
+    }
 
     void sendProgress({
       required String status,
@@ -140,7 +153,7 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
       required int total,
       String? message,
     }) {
-      sendPort.send({
+      emit({
         'status': status,
         'processed': processed,
         'synced': synced,
@@ -150,23 +163,30 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
     }
 
     try {
-      sendPort.send({'status': 'init', 'message': 'Syncing...'});
+      emit({'status': 'init', 'message': 'Syncing...'});
+      // SQLite index builds and slow server headers block without UI messages.
+      // A heartbeat keeps the app from treating a live sync as stuck.
+      heartbeat = Timer.periodic(const Duration(seconds: 5), (_) {
+        sendPort.send(lastBeat);
+      });
       db = await _openSyncDatabase(dbPath, wal: true);
       await _prepareDatabaseForSync(db);
       db = await _ensureSyncDatabaseOpen(db, dbPath);
       await _configureBulkInsertPragmas(db);
       db = await _ensureSyncDatabaseOpen(db, dbPath);
 
-      HttpClientResponse? stockResponse;
       Map<String, String> rfidByBarcode = {};
       Object? lastConnectError;
+      final stockFilePath = '$dbPath.stock_sync.json';
       for (var attempt = 0; attempt < 4; attempt++) {
+        Future<File>? spoolFuture;
         try {
           httpClient?.close(force: true);
           httpClient = _createSyncHttpClient();
+          await _deleteFile(stockFilePath);
 
-          // Start labelled-stock POST while RFID downloads so the server can
-          // generate the big payload in parallel (socket backpressure avoids OOM).
+          // Read the stock body while RFID is still downloading. Waiting until
+          // RFID finished left the big response unread, so the socket stalled.
           final stockResponseFuture = _postStockSearch(
             httpClient: httpClient,
             baseUrl: baseUrl,
@@ -175,8 +195,17 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
             branchIds: branchIds,
             token: token,
           );
+          spoolFuture = () async {
+            final response = await stockResponseFuture;
+            if (response.statusCode != 200) {
+              throw Exception(
+                'Stock API returned status: ${response.statusCode}',
+              );
+            }
+            return _spoolResponseToFile(response, stockFilePath);
+          }();
 
-          sendPort.send({'status': 'rfid', 'message': 'Syncing...'});
+          emit({'status': 'rfid', 'message': 'Syncing...'});
           rfidByBarcode = await _syncRfidTagsFromServer(
             httpClient: httpClient,
             baseUrl: baseUrl,
@@ -185,35 +214,36 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
             db: db,
           );
 
-          sendPort.send({
+          emit({
             'status': 'downloading',
             'message': 'Syncing...',
           });
 
-          stockResponse = await stockResponseFuture;
-          if (stockResponse.statusCode != 200) {
-            throw Exception(
-              'Stock API returned status: ${stockResponse.statusCode}',
-            );
-          }
+          stockFile = await spoolFuture;
           lastConnectError = null;
           break;
         } catch (e) {
           lastConnectError = e;
-          stockResponse = null;
+          stockFile = null;
+          if (spoolFuture != null) {
+            try {
+              await spoolFuture;
+            } catch (_) {}
+          }
+          await _deleteFile(stockFilePath);
           if (!TlsError.isRetryable(e) || attempt == 3) rethrow;
-          sendPort.send({
+          emit({
             'status': 'init',
             'message': 'Secure connection retry ${attempt + 1}...',
           });
           await Future<void>.delayed(Duration(milliseconds: 900 * (attempt + 1)));
         }
       }
-      if (stockResponse == null) {
+      if (stockFile == null) {
         throw lastConnectError ?? Exception('Stock API connection failed');
       }
 
-      sendPort.send({'status': 'rfid', 'message': 'Syncing...'});
+      emit({'status': 'rfid', 'message': 'Syncing...'});
       // Keep the current stock until the new download is fully saved.
       await _backupBulkItemsTable(db);
 
@@ -286,8 +316,13 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
         flush: kickInsert,
       );
 
-      await for (final chunk in stockResponse.transform(utf8.decoder)) {
-        await parser.addChunk(chunk);
+      try {
+        await for (final chunk in stockFile.openRead().transform(utf8.decoder)) {
+          await parser.addChunk(chunk);
+        }
+      } finally {
+        await _deleteFile(stockFile.path);
+        stockFile = null;
       }
 
       await kickInsert(force: true);
@@ -312,11 +347,27 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
       // idx_bulk_items_epc, so creating indexes before the drop is a no-op
       // and the live table is left unindexed (full scans freeze the app).
       await _dropBulkItemsBackup(db);
-      await _createBulkSecondaryIndexes(db);
+      final indexTotal = totalCount == 0 ? processedCount : totalCount;
+      await _createBulkSecondaryIndexes(
+        db,
+        onIndex: (done, count) {
+          sendProgress(
+            status: 'syncing',
+            processed: processedCount,
+            synced: syncedCount,
+            total: indexTotal,
+            message: indexTotal > 0
+                ? 'Processing $syncedCount of $indexTotal'
+                : 'Saving stock indexes $done of $count',
+          );
+        },
+      );
       await db.execute(_createRfidTagsSql);
       await _createRfidIndexes(db);
       db = await _finalizeSyncDatabase(db, dbPath);
 
+      heartbeat.cancel();
+      heartbeat = null;
       sendPort.send({
         'status': 'completed',
         'processed': processedCount,
@@ -338,18 +389,48 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
           db = await _finalizeSyncDatabase(db, dbPath);
         } catch (_) {}
       }
+      heartbeat?.cancel();
+      heartbeat = null;
       sendPort.send({
         'status': 'error',
         'message': _friendlySyncError(e),
       });
     } finally {
+      heartbeat?.cancel();
       httpClient?.close(force: true);
+      if (stockFile != null) {
+        await _deleteFile(stockFile.path);
+      }
       if (db != null) {
         try {
           await db.close();
         } catch (_) {}
       }
     }
+  }
+
+  static Future<File> _spoolResponseToFile(
+    HttpClientResponse response,
+    String path,
+  ) async {
+    final file = File(path);
+    final sink = file.openWrite();
+    try {
+      await for (final chunk in response.timeout(_streamIdleTimeout)) {
+        sink.add(chunk);
+      }
+      await sink.flush();
+    } finally {
+      await sink.close();
+    }
+    return file;
+  }
+
+  static Future<void> _deleteFile(String path) async {
+    try {
+      final file = File(path);
+      if (await file.exists()) await file.delete();
+    } catch (_) {}
   }
 
   static String _friendlySyncError(Object error) {
@@ -603,7 +684,8 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
         if (roleId != 1) 'branchIds': branchIds,
       }),
     );
-    return stockRequest.close().timeout(const Duration(seconds: 90));
+    // Large catalogues can take minutes before the first response byte.
+    return stockRequest.close().timeout(const Duration(minutes: 5));
   }
 
   static Future<void> _backupBulkItemsTable(Database db) async {
@@ -631,7 +713,10 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
     await db.execute(_createRfidTagsSql);
   }
 
-  static Future<void> _createBulkSecondaryIndexes(Database db) async {
+  static Future<void> _createBulkSecondaryIndexes(
+    Database db, {
+    void Function(int done, int total)? onIndex,
+  }) async {
     const stmts = [
       'CREATE UNIQUE INDEX IF NOT EXISTS idx_bulk_items_epc ON bulk_items(epc)',
       'CREATE INDEX IF NOT EXISTS idx_bulk_items_bulkItemId ON bulk_items(bulkItemId)',
@@ -646,6 +731,7 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
       'CREATE INDEX IF NOT EXISTS idx_bulk_items_tid ON bulk_items(tid)',
     ];
     for (var i = 0; i < stmts.length; i++) {
+      onIndex?.call(i + 1, stmts.length);
       try {
         await db.execute(stmts[i]);
       } catch (_) {
@@ -788,7 +874,7 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
         request.headers.set('Authorization', 'Bearer $token');
       }
       request.write(jsonEncode({'ClientCode': clientCode}));
-      final response = await request.close().timeout(const Duration(seconds: 60));
+      final response = await request.close().timeout(const Duration(minutes: 3));
       if (response.statusCode != 200) return map;
 
       var tableReady = false;
@@ -844,7 +930,8 @@ CREATE TABLE IF NOT EXISTS rfid_tags (
         flush: kick,
       );
 
-      await for (final chunk in response.transform(utf8.decoder)) {
+      await for (final chunk
+          in response.transform(utf8.decoder).timeout(_streamIdleTimeout)) {
         if (parser.rejectedNonArray) break;
         await parser.addChunk(chunk);
       }

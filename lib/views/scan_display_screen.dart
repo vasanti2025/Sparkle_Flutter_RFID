@@ -928,14 +928,16 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
   }
 
   Future<void> _forEachSqlScopedItem(
-    Future<void> Function(ScannedBulkItem item) onItem,
-  ) async {
+    Future<void> Function(ScannedBulkItem item) onItem, {
+    int pageSize = 800,
+    int yieldEvery = 800,
+  }) async {
     int? afterBulkItemId;
     int? afterId;
     var n = 0;
     while (true) {
       final page = await _db.getScanDisplayScopedItemsPaged(
-        limit: 800,
+        limit: pageSize,
         filterType: _sqlFilterType,
         filterValue: _sqlFilterValue,
         categories: List<String>.from(_selectedCategories),
@@ -950,15 +952,15 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
       for (final bulk in page) {
         await onItem(_sqlWrapItem(bulk));
         n++;
-        if (n % 800 == 0) {
-          await Future<void>.delayed(const Duration(milliseconds: 1));
+        if (n % yieldEvery == 0) {
+          await Future<void>.delayed(Duration.zero);
           if (!mounted) return;
         }
       }
       final last = page.last;
       afterBulkItemId = last.bulkItemId;
       afterId = last.id ?? 0;
-      if (page.length < 800) break;
+      if (page.length < pageSize) break;
     }
   }
 
@@ -2587,18 +2589,22 @@ class _ScanDisplayScreenState extends State<ScanDisplayScreen> {
             if (stripped.isNotEmpty) include.add(stripped);
           }
         }
-        await _forEachSqlScopedItem((item) async {
-          if (sqlSearchKeys != null &&
-              !item.matchKeys.any(include.contains)) {
-            return;
-          }
-          await writeSaveItem(item);
-        });
+        await _forEachSqlScopedItem(
+          (item) async {
+            if (sqlSearchKeys != null &&
+                !item.matchKeys.any(include.contains)) {
+              return;
+            }
+            await writeSaveItem(item);
+          },
+          pageSize: 2500,
+          yieldEvery: 2500,
+        );
       } else {
         for (var i = 0; i < saveItems.length; i++) {
           await writeSaveItem(saveItems[i]);
-          if (i > 0 && i % 800 == 0) {
-            await Future<void>.delayed(const Duration(milliseconds: 1));
+          if (i > 0 && i % 2500 == 0) {
+            await Future<void>.delayed(Duration.zero);
             if (!mounted) return;
           }
         }

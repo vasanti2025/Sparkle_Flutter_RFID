@@ -209,18 +209,19 @@ class ProductViewModel extends ChangeNotifier {
 
   void _armSyncWatchdog(int generation) {
     _syncWatchdog?.cancel();
-    _syncWatchdog = Timer(const Duration(seconds: 20), () {
+    _syncWatchdog = Timer(const Duration(seconds: 25), () {
       if (generation != _syncGeneration || !_isLoading) return;
       if (_syncGotIsolateMessage) return;
       unawaited(_retryOrFailStuckSync(generation));
     });
   }
 
-  void _armSyncProgressWatchdog(int generation) {
+  /// Restart only when the isolate goes silent. A slow download or index
+  /// build still sends heartbeats, so a live sync is not killed at 0%.
+  void _armSyncStallWatchdog(int generation) {
     _syncWatchdog?.cancel();
-    _syncWatchdog = Timer(const Duration(seconds: 120), () {
+    _syncWatchdog = Timer(const Duration(seconds: 90), () {
       if (generation != _syncGeneration || !_isLoading) return;
-      if (_syncProgress > 0) return;
       unawaited(_retryOrFailStuckSync(generation));
     });
   }
@@ -240,7 +241,7 @@ class ProductViewModel extends ChangeNotifier {
     }
     _isLoading = false;
     _syncStatusText = 'Sync failed';
-    _errorMessage = 'Sync could not start. Please tap Sync Data again.';
+    _errorMessage = 'Sync stopped. Please tap Sync Data again.';
     notifyListeners();
   }
 
@@ -353,10 +354,10 @@ class ProductViewModel extends ChangeNotifier {
       if (message is! Map) return;
       _syncGotIsolateMessage = true;
       final String status = message['status']?.toString() ?? '';
-      if (status == 'syncing' || status == 'completed' || status == 'error') {
+      if (status == 'completed' || status == 'error') {
         _syncWatchdog?.cancel();
       } else {
-        _armSyncProgressWatchdog(generation);
+        _armSyncStallWatchdog(generation);
       }
 
       switch (status) {
@@ -424,7 +425,7 @@ class ProductViewModel extends ChangeNotifier {
         onExit: exitPort.sendPort,
       );
       if (_syncGotIsolateMessage) {
-        _armSyncProgressWatchdog(generation);
+        _armSyncStallWatchdog(generation);
       } else {
         _armSyncWatchdog(generation);
       }
@@ -479,18 +480,23 @@ class ProductViewModel extends ChangeNotifier {
     required bool success,
     required int generation,
   }) async {
-    await _waitForSyncIsolateExit(const Duration(seconds: 8));
+    // Closing a 5 lakh exclusive connection can take longer than 8s.
+    // Killing it after a completed save made the next open rebuild indexes
+    // and look like sync never finished.
+    await _waitForSyncIsolateExit(
+      Duration(seconds: success ? 20 : 8),
+    );
     if (generation != _syncGeneration) return;
     final stillRunning = _syncIsolate != null &&
         !(_syncIsolateExited?.isCompleted ?? true);
     await _stopSyncIsolate(forceKill: stillRunning);
-    if (stillRunning) {
+    if (stillRunning && !success) {
       _dbService.endStockSync();
       try {
         await _dbService.recoverAfterInterruptedSync();
       } catch (_) {}
     }
-    await _finishSyncConnection(success: success && !stillRunning);
+    await _finishSyncConnection(success: success);
   }
 
   Future<void> _finishSyncConnection({required bool success}) async {
@@ -1090,6 +1096,7 @@ class ProductViewModel extends ChangeNotifier {
         try {
           final uploadWatch = Stopwatch()..start();
           var ok = false;
+          final firstUpload = Stopwatch()..start();
           try {
             ok = await _apiService.uploadStockVerificationFile(
               clientCode,
@@ -1103,7 +1110,9 @@ class ProductViewModel extends ChangeNotifier {
           } catch (_) {
             ok = false;
           }
-          if (!ok) {
+          // A long failed upload already spent the wait. Retry only a quick miss
+          // so Save does not sit through the same large file twice.
+          if (!ok && firstUpload.elapsed < const Duration(seconds: 20)) {
             ok = await _apiService.uploadStockVerificationFile(
               clientCode,
               file.path,
@@ -1192,6 +1201,7 @@ class ProductViewModel extends ChangeNotifier {
     notifyListeners();
     try {
       var ok = false;
+      final firstUpload = Stopwatch()..start();
       try {
         ok = await _apiService.uploadStockVerificationFile(
           clientCode,
@@ -1205,7 +1215,7 @@ class ProductViewModel extends ChangeNotifier {
       } catch (_) {
         ok = false;
       }
-      if (!ok) {
+      if (!ok && firstUpload.elapsed < const Duration(seconds: 20)) {
         ok = await _apiService.uploadStockVerificationFile(
           clientCode,
           filePath,
@@ -1255,7 +1265,7 @@ class ProductViewModel extends ChangeNotifier {
       for (var i = 0; i < items.length; i++) {
         if (i > 0) buf.write(',');
         _writeVerificationItem(buf, items[i]);
-        if (i > 0 && i % 1000 == 0) {
+        if (i > 0 && i % 2500 == 0) {
           sink.write(buf.toString());
           buf.clear();
           await sink.flush();
@@ -1298,7 +1308,7 @@ class StockVerificationJsonWriter {
     if (_count > 0) _buf.write(',');
     _writeVerificationItem(_buf, item);
     _count++;
-    if (_count % 800 == 0) {
+    if (_count % 2500 == 0) {
       sink.write(_buf.toString());
       _buf.clear();
       await sink.flush();

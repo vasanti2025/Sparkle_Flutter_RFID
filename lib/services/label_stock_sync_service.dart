@@ -88,6 +88,11 @@ class LabelStockSyncService {
       return;
     }
     _syncing = true;
+    Isolate? isolate;
+    ReceivePort? receivePort;
+    ReceivePort? exitPort;
+    StreamSubscription? sub;
+    StreamSubscription? exitSub;
     try {
       final employee = prefService.getEmployee();
       if (employee == null) return;
@@ -95,10 +100,10 @@ class LabelStockSyncService {
       final rootToken = RootIsolateToken.instance;
       if (rootToken == null) return;
 
-      final receivePort = ReceivePort();
+      receivePort = ReceivePort();
+      exitPort = ReceivePort();
       final done = Completer<void>();
 
-      late final StreamSubscription sub;
       sub = receivePort.listen((message) {
         if (message is! Map) return;
         final status = message['status']?.toString() ?? '';
@@ -110,10 +115,11 @@ class LabelStockSyncService {
               'LabelStock sync completed synced=${message['synced']} total=${message['total']}',
             );
           }
-          receivePort.close();
-          unawaited(sub.cancel());
           if (!done.isCompleted) done.complete();
         }
+      });
+      exitSub = exitPort.listen((_) {
+        if (!done.isCompleted) done.complete();
       });
 
       final dbPath = p.join(await getDatabasesPath(), 'sparkle_rfid.db');
@@ -121,37 +127,50 @@ class LabelStockSyncService {
       try {
         await dbService.resetConnection();
       } catch (_) {}
-      await Isolate.spawn(SyncIsolate.run, {
-        'token': rootToken,
-        'sendPort': receivePort.sendPort,
-        'baseUrl': prefService.getEffectiveApiBaseUrl(),
-        'clientCode': employee.clientCode ?? '',
-        'roleId': employee.roleId ?? 0,
-        'branchIds': prefService.getBranchIds(),
-        'tokenStr': prefService.getToken() ?? '',
-        'dbPath': dbPath,
-        'tagType': prefService.getRfidType(),
-        'allowSingleAndWebReusable': prefService.isWebReusableTagEnabled(),
-      });
-
-      await done.future.timeout(
-        const Duration(minutes: 10),
-        onTimeout: () {
-          debugPrint('LabelStock sync timed out');
-          receivePort.close();
-          unawaited(sub.cancel());
+      isolate = await Isolate.spawn(
+        SyncIsolate.run,
+        {
+          'token': rootToken,
+          'sendPort': receivePort.sendPort,
+          'baseUrl': prefService.getEffectiveApiBaseUrl(),
+          'clientCode': employee.clientCode ?? '',
+          'roleId': employee.roleId ?? 0,
+          'branchIds': prefService.getBranchIds(),
+          'tokenStr': prefService.getToken() ?? '',
+          'dbPath': dbPath,
+          'tagType': prefService.getRfidType(),
+          'allowSingleAndWebReusable': prefService.isWebReusableTagEnabled(),
         },
+        onExit: exitPort.sendPort,
       );
+
+      try {
+        await done.future.timeout(const Duration(minutes: 12));
+      } on TimeoutException {
+        debugPrint('LabelStock sync timed out');
+        isolate.kill(priority: Isolate.immediate);
+      }
       await dbService.resetConnection();
       dbService.endStockSync();
       _notifyStockChanged();
     } catch (e, st) {
       debugPrint('LabelStock sync failed: $e\n$st');
       try {
+        isolate?.kill(priority: Isolate.immediate);
+      } catch (_) {}
+      try {
         await dbService.resetConnection();
       } catch (_) {}
       dbService.endStockSync();
     } finally {
+      try {
+        receivePort?.close();
+      } catch (_) {}
+      try {
+        exitPort?.close();
+      } catch (_) {}
+      unawaited(sub?.cancel() ?? Future<void>.value());
+      unawaited(exitSub?.cancel() ?? Future<void>.value());
       dbService.endStockSync();
       _syncing = false;
     }
